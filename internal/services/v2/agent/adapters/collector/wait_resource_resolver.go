@@ -192,8 +192,8 @@ func (l sqlServerLockMetadataLookup) FetchDatabases(ctx context.Context) (map[in
 	if l.db == nil {
 		return nil, errors.New("nil db connection")
 	}
-	query := monitoringSessionPrefix + `SELECT database_id, name FROM sys.databases OPTION (MAXDOP 1)`
-	rows, err := l.db.QueryContext(ctx, query)
+	query, queryArgs := withTraceContext(ctx, `SELECT database_id, name FROM sys.databases OPTION (MAXDOP 1)`)
+	rows, err := l.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("query sys.databases: %w", err)
 	}
@@ -219,7 +219,7 @@ func (l sqlServerLockMetadataLookup) LookupByHoBT(ctx context.Context, dbName st
 		return "", "", "", errors.New("nil db connection")
 	}
 	qDB := quoteSQLIdentifier(dbName)
-	query := fmt.Sprintf(monitoringSessionPrefix+`
+	query, queryArgs := withTraceContext(ctx, fmt.Sprintf(`
 SELECT TOP 1
     ISNULL(s.name, '') AS schema_name,
     ISNULL(o.name, '') AS object_name,
@@ -229,10 +229,10 @@ INNER JOIN %s.sys.objects o ON p.object_id = o.object_id
 INNER JOIN %s.sys.schemas s ON o.schema_id = s.schema_id
 LEFT JOIN %s.sys.indexes i ON p.object_id = i.object_id AND p.index_id = i.index_id
 WHERE p.hobt_id = ?
-OPTION (MAXDOP 1)`, qDB, qDB, qDB, qDB)
+OPTION (MAXDOP 1)`, qDB, qDB, qDB, qDB), hobtID)
 
 	var schema, table, index string
-	err := l.db.QueryRowContext(ctx, query, hobtID).Scan(&schema, &table, &index)
+	err := l.db.QueryRowContext(ctx, query, queryArgs...).Scan(&schema, &table, &index)
 	return schema, table, index, err
 }
 
@@ -241,17 +241,17 @@ func (l sqlServerLockMetadataLookup) LookupByObjectID(ctx context.Context, dbNam
 		return "", "", errors.New("nil db connection")
 	}
 	qDB := quoteSQLIdentifier(dbName)
-	query := fmt.Sprintf(monitoringSessionPrefix+`
+	query, queryArgs := withTraceContext(ctx, fmt.Sprintf(`
 SELECT TOP 1
     ISNULL(s.name, '') AS schema_name,
     ISNULL(o.name, '') AS object_name
 FROM %s.sys.objects o
 INNER JOIN %s.sys.schemas s ON o.schema_id = s.schema_id
 WHERE o.object_id = ?
-OPTION (MAXDOP 1)`, qDB, qDB)
+OPTION (MAXDOP 1)`, qDB, qDB), objectID)
 
 	var schema, table string
-	err := l.db.QueryRowContext(ctx, query, objectID).Scan(&schema, &table)
+	err := l.db.QueryRowContext(ctx, query, queryArgs...).Scan(&schema, &table)
 	return schema, table, err
 }
 
@@ -260,7 +260,7 @@ func (l sqlServerLockMetadataLookup) LookupByAllocUnit(ctx context.Context, dbNa
 		return "", "", "", errors.New("nil db connection")
 	}
 	qDB := quoteSQLIdentifier(dbName)
-	query := fmt.Sprintf(monitoringSessionPrefix+`
+	query, queryArgs := withTraceContext(ctx, fmt.Sprintf(`
 SELECT TOP 1
     ISNULL(s.name, '') AS schema_name,
     ISNULL(o.name, '') AS object_name,
@@ -273,10 +273,10 @@ INNER JOIN %s.sys.objects o ON p.object_id = o.object_id
 INNER JOIN %s.sys.schemas s ON o.schema_id = s.schema_id
 LEFT JOIN %s.sys.indexes i ON p.object_id = i.object_id AND p.index_id = i.index_id
 WHERE au.allocation_unit_id = ?
-OPTION (MAXDOP 1)`, qDB, qDB, qDB, qDB, qDB)
+OPTION (MAXDOP 1)`, qDB, qDB, qDB, qDB, qDB), allocUnitID)
 
 	var schema, table, index string
-	err := l.db.QueryRowContext(ctx, query, allocUnitID).Scan(&schema, &table, &index)
+	err := l.db.QueryRowContext(ctx, query, queryArgs...).Scan(&schema, &table, &index)
 	return schema, table, index, err
 }
 
@@ -285,7 +285,7 @@ func (l sqlServerLockMetadataLookup) LookupByPage(ctx context.Context, dbID int,
 		return "", "", "", errors.New("nil db connection")
 	}
 	qDB := quoteSQLIdentifier(dbName)
-	query := fmt.Sprintf(monitoringSessionPrefix+`
+	query, queryArgs := withTraceContext(ctx, fmt.Sprintf(`
 SELECT TOP 1
     ISNULL(s.name, '') AS schema_name,
     ISNULL(o.name, '') AS object_name,
@@ -295,10 +295,10 @@ INNER JOIN %s.sys.objects o ON pi.object_id = o.object_id
 INNER JOIN %s.sys.schemas s ON o.schema_id = s.schema_id
 LEFT JOIN %s.sys.indexes i ON pi.object_id = i.object_id AND pi.index_id = i.index_id
 WHERE pi.object_id IS NOT NULL
-OPTION (MAXDOP 1)`, qDB, qDB, qDB)
+OPTION (MAXDOP 1)`, qDB, qDB, qDB), dbID, fileID, pageID)
 
 	var schema, table, index string
-	err := l.db.QueryRowContext(ctx, query, dbID, fileID, pageID).Scan(&schema, &table, &index)
+	err := l.db.QueryRowContext(ctx, query, queryArgs...).Scan(&schema, &table, &index)
 	return schema, table, index, err
 }
 

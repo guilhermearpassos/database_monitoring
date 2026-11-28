@@ -32,8 +32,6 @@ import (
 // Idempotency: SessionStore deduplicates per (snapshot_id, seq). We still structure operations
 // to be safe for retries (e.g., EnsureSnapshot upserts by f_id).
 //
-// Tracing is intentionally omitted here to keep the first cut simple; can be added later.
-//
 // This adapter purposely depends only on v2 domain + v1 proto types.
 // It does not reuse the v1 collector repository code to keep coupling minimal.
 
@@ -52,6 +50,8 @@ func NewPostgresRepo(db *sqlx.DB) *PostgresRepo {
 var _ domain.SnapshotRepository = (*PostgresRepo)(nil)
 
 func (p *PostgresRepo) EnsureSnapshot(ctx context.Context, header domain.SnapshotHeader) (err error) {
+	ctx, span := p.tracer.Start(ctx, "EnsureSnapshot")
+	defer span.End()
 	tx, err := p.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -85,6 +85,9 @@ func (p *PostgresRepo) EnsureSnapshot(ctx context.Context, header domain.Snapsho
 }
 
 func (p *PostgresRepo) SaveSamples(ctx context.Context, snapshotID string, seq uint32, samples []*dbmv1.QuerySample) (err error) {
+	ctx, span := p.tracer.Start(ctx, "SaveSamples")
+	defer span.End()
+	span.SetAttributes(attribute.Int("samples_count", len(samples)))
 	if len(samples) == 0 {
 		return nil
 	}
@@ -290,6 +293,8 @@ func (p *PostgresRepo) SaveExecutionPlans(ctx context.Context, executionPlans []
 }
 
 func (p *PostgresRepo) GetMissingPlans(ctx context.Context, server common_domain.ServerMeta, start time.Time, end time.Time) ([]string, error) {
+	ctx, span := p.tracer.Start(ctx, "GetMissingPlans")
+	defer span.End()
 	targetId, err := p.getTargetID(ctx, p.db, server.Host)
 	if err != nil {
 		return nil, fmt.Errorf("missing plans target id: %w", err)
@@ -322,6 +327,7 @@ where qp.plan_handle is null
 	if err := rows.Err(); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("missing plans rows: %w", err)
 	}
+	span.SetAttributes(attribute.Int("missing_plans_count", len(missingPlans)))
 	return missingPlans, nil
 }
 
@@ -489,6 +495,8 @@ func (p *PostgresRepo) bulkInsertQueryStatSamples(ctx context.Context, tx *sqlx.
 }
 
 func (p *PostgresRepo) GetUnanalizedPlans(ctx context.Context, size int) ([]*common_domain.ExecutionPlan, error) {
+	ctx, span := p.tracer.Start(ctx, "GetUnanalizedPlans")
+	defer span.End()
 	q := fmt.Sprintf(`select  plan_handle, plan_xml, target_id, t.host
 from query_plans qs
 	inner join target t on qs.target_id = t.id where analyzed = false limit %d`, size)
@@ -521,6 +529,7 @@ from query_plans qs
 	if err != nil {
 		return nil, fmt.Errorf("rows: %w", err)
 	}
+	span.SetAttributes(attribute.Int("plan_count", len(plans)))
 	return plans, nil
 }
 

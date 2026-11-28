@@ -8,7 +8,13 @@ import (
 )
 
 func OpenInstrumentedDB(driver string, connString string) (*sqlx.DB, error) {
-	db, err := otelsql.Open(driver, connString)
+	db, err := otelsql.Open(driver, connString,
+		otelsql.WithSpanOptions(otelsql.SpanOptions{
+			OmitConnResetSession: true,
+			RowsChildOfQuery:     true,
+			DisableErrSkip:       true,
+		}),
+	)
 	if err != nil {
 		return nil, err
 	}

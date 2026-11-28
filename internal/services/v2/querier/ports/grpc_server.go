@@ -3,6 +3,7 @@ package ports
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain"
@@ -177,13 +178,17 @@ func (s GRPCServer) ListQueryMetrics(ctx context.Context, in *querierv2.ListQuer
 	if err != nil {
 		return nil, err
 	}
-	ret := make([]*dbmv1.QueryMetric, len(resp))
-	for i, metric := range resp {
+	dbFilter := strings.TrimSpace(in.GetDatabase())
+	ret := make([]*dbmv1.QueryMetric, 0, len(resp))
+	for _, metric := range resp {
+		if dbFilter != "" && !strings.EqualFold(metric.Database.DatabaseName, dbFilter) {
+			continue
+		}
 		protoMetric, err2 := converters.QueryMetricToProto(metric)
 		if err2 != nil {
 			return nil, err2
 		}
-		ret[i] = protoMetric
+		ret = append(ret, protoMetric)
 	}
 
 	return &querierv2.ListQueryMetricsResponse{Metrics: ret}, nil

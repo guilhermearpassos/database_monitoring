@@ -7,11 +7,11 @@ import (
 	"log"
 	"runtime/debug"
 
+	"github.com/fullstorydev/grpchan/inprocgrpc"
 	grpc_middleware "github.com/grpc-ecosystem/go-grpc-middleware"
 	grpc_recovery "github.com/grpc-ecosystem/go-grpc-middleware/recovery"
 	grpc_prometheus "github.com/grpc-ecosystem/go-grpc-prometheus"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
-	"go.opentelemetry.io/contrib/propagators/b3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -55,6 +55,15 @@ func OpenInstrumentedClientConnWithTLS(endpoint string, maxSize int, tlsEnabled 
 
 }
 
+// NewInstrumentedInprocChannel returns an in-process gRPC channel wired with OpenTelemetry
+// client and server stats handlers so trace context propagates across inproc:// RPCs instead
+// of spawning orphaned root SQL traces on the server side.
+func NewInstrumentedInprocChannel() *inprocgrpc.Channel {
+	return (&inprocgrpc.Channel{}).
+		WithClientStatsHandler(otelgrpc.NewClientHandler()).
+		WithServerStatsHandler(otelgrpc.NewServerHandler())
+}
+
 func NewGrpcServer(maxMessageLength int, tlsEnabled bool, tlsCertPath string, tlsKeyPath string) *grpc.Server {
 	recoveryOpt := grpc_recovery.WithRecoveryHandlerContext(func(ctx context.Context, r interface{}) error {
 		fmt.Printf("gRPC panic recovered: %v\n%s\n", r, debug.Stack())
@@ -70,7 +79,7 @@ func NewGrpcServer(maxMessageLength int, tlsEnabled bool, tlsCertPath string, tl
 		grpc_recovery.StreamServerInterceptor(recoveryOpt),
 	}
 	opts := []grpc.ServerOption{
-		grpc.StatsHandler(otelgrpc.NewServerHandler(otelgrpc.WithPropagators(b3.New(b3.WithInjectEncoding(b3.B3MultipleHeader | b3.B3SingleHeader))))),
+		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.UnaryInterceptor(grpc_middleware.ChainUnaryServer(unaryInterceptors...)),
 		grpc.StreamInterceptor(grpc_middleware.ChainStreamServer(streamInterceptors...)),
 	}

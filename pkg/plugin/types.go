@@ -20,13 +20,14 @@ type ParsedExecutionPlan struct {
 }
 
 type PlanNode struct {
-	Name          string         `json:"name"`
-	EstimatedRows float64        `json:"estimated_rows"`
-	SubtreeCost   float64        `json:"subtree_cost"`
-	NodeCost      float64        `json:"node_cost"`
-	Header        PlanNodeHeader `json:"header"`
-	Nodes         []PlanNode     `json:"nodes"`
-	Level         int            `json:"level"`
+	Name          string           `json:"name"`
+	EstimatedRows float64          `json:"estimated_rows"`
+	SubtreeCost   float64          `json:"subtree_cost"`
+	NodeCost      float64          `json:"node_cost"`
+	Header        PlanNodeHeader   `json:"header"`
+	Details       *PlanNodeDetails `json:"details,omitempty"`
+	Nodes         []PlanNode       `json:"nodes"`
+	Level         int              `json:"level"`
 }
 
 type PlanNodeHeader struct {
@@ -37,6 +38,32 @@ type PlanNodeHeader struct {
 	EstimateRows  float64 `json:"estimate_rows"`
 	EstimatedCost float64 `json:"estimated_cost"`
 	Parallel      string  `json:"parallel"`
+}
+
+type PlanNodeDetails struct {
+	NodeID           string   `json:"node_id,omitempty"`
+	Database         string   `json:"database,omitempty"`
+	Schema           string   `json:"schema,omitempty"`
+	Table            string   `json:"table,omitempty"`
+	Index            string   `json:"index,omitempty"`
+	IndexKind        string   `json:"index_kind,omitempty"`
+	IsLookup         bool     `json:"is_lookup,omitempty"`
+	Ordered          bool     `json:"ordered,omitempty"`
+	ScanDirection    string   `json:"scan_direction,omitempty"`
+	SeekPredicates   []string `json:"seek_predicates,omitempty"`
+	Predicate        string   `json:"predicate,omitempty"`
+	OrderBy          []string `json:"order_by,omitempty"`
+	DistinctSort     bool     `json:"distinct_sort,omitempty"`
+	GroupBy          []string `json:"group_by,omitempty"`
+	HashKeys         []string `json:"hash_keys,omitempty"`
+	OuterReferences  []string `json:"outer_references,omitempty"`
+	TopExpression    string   `json:"top_expression,omitempty"`
+	OutputColumns    []string `json:"output_columns,omitempty"`
+	EstimateRowsRead float64  `json:"estimate_rows_read,omitempty"`
+	TableCardinality float64  `json:"table_cardinality,omitempty"`
+	AvgRowSize       int32    `json:"avg_row_size,omitempty"`
+	Warnings         []string `json:"warnings,omitempty"`
+	RemoteObject     string   `json:"remote_object,omitempty"`
 }
 
 type StatisticsInfo struct {
@@ -156,12 +183,41 @@ func planNodeFromProto(node *dbmv1.PlanNode, level int) PlanNode {
 			Parallel:      node.Header.Parallel,
 		}
 	}
+	var details *PlanNodeDetails
+	if node.Details != nil {
+		details = &PlanNodeDetails{
+			NodeID:           node.Details.GetNodeId(),
+			Database:         node.Details.GetDatabase(),
+			Schema:           node.Details.GetSchema(),
+			Table:            node.Details.GetTable(),
+			Index:            node.Details.GetIndex(),
+			IndexKind:        node.Details.GetIndexKind(),
+			IsLookup:         node.Details.GetIsLookup(),
+			Ordered:          node.Details.GetOrdered(),
+			ScanDirection:    node.Details.GetScanDirection(),
+			SeekPredicates:   node.Details.GetSeekPredicates(),
+			Predicate:        node.Details.GetPredicate(),
+			OrderBy:          node.Details.GetOrderBy(),
+			DistinctSort:     node.Details.GetDistinctSort(),
+			GroupBy:          node.Details.GetGroupBy(),
+			HashKeys:         node.Details.GetHashKeys(),
+			OuterReferences:  node.Details.GetOuterReferences(),
+			TopExpression:    node.Details.GetTopExpression(),
+			OutputColumns:    node.Details.GetOutputColumns(),
+			EstimateRowsRead: node.Details.GetEstimateRowsRead(),
+			TableCardinality: node.Details.GetTableCardinality(),
+			AvgRowSize:       node.Details.GetAvgRowSize(),
+			Warnings:         node.Details.GetWarnings(),
+			RemoteObject:     node.Details.GetRemoteObject(),
+		}
+	}
 	return PlanNode{
 		Name:          node.Name,
 		EstimatedRows: node.EstimatedRows,
 		SubtreeCost:   node.SubtreeCost,
 		NodeCost:      node.NodeCost,
 		Header:        header,
+		Details:       details,
 		Nodes:         childNodes,
 		Level:         level,
 	}

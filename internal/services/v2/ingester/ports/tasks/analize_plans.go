@@ -11,6 +11,7 @@ import (
 	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/ingester/app"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/ingester/domain"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/ingester/ports/tasks/parsers"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -50,43 +51,48 @@ func (c AnalizePlansTask) Run(ctx context.Context) error {
 	}
 	span.SetAttributes(attribute.Int("plan_count", len(plansToAnalize)))
 	var results []domain.PlanAnalisysBatchResult
-	for _, plan := range plansToAnalize {
-		parsedPlan, err2 := parsers.ParseExecutionPlan(plan.XmlData)
-		if err2 != nil {
-			// Mark unparseable plan as analyzed (0 issues) so it doesn't poison-pill future batches.
-			c.logger.WarnContext(ctx, "failed to parse execution plan; marking analyzed with 0 issues",
-				"plan_handle", plan.PlanHandle, "server", plan.Server.Host, "error", err2)
-			err = errors.Join(err, fmt.Errorf("parse plan %s: %w", plan.PlanHandle, err2))
+	if len(plansToAnalize) > 0 {
+		_, parseSpan := otel.Tracer("AnalizePlansTask").Start(ctx, "ParseExecutionPlans")
+		parseSpan.SetAttributes(attribute.Int("plan_count", len(plansToAnalize)))
+		for _, plan := range plansToAnalize {
+			parsedPlan, err2 := parsers.ParseExecutionPlan(plan.XmlData)
+			if err2 != nil {
+				// Mark unparseable plan as analyzed (0 issues) so it doesn't poison-pill future batches.
+				c.logger.WarnContext(ctx, "failed to parse execution plan; marking analyzed with 0 issues",
+					"plan_handle", plan.PlanHandle, "server", plan.Server.Host, "error", err2)
+				err = errors.Join(err, fmt.Errorf("parse plan %s: %w", plan.PlanHandle, err2))
+				results = append(results, domain.PlanAnalisysBatchResult{
+					PlanHandle: plan.PlanHandle,
+					ServerHost: plan.Server.Host,
+					Results:    domain.PlanAnalisysResults{},
+				})
+				continue
+			}
+			MissingIndexes := 0
+			ImplicitConversions := 0
+			LargeTableScans := 0
+			for _, b := range parsedPlan.Batches {
+				for _, s := range parsers.CollectAllStatements(b.Statements) {
+					if s.QueryPlan == nil {
+						continue
+					}
+					if x := s.QueryPlan.MissingIndexes; x != nil {
+						MissingIndexes += len(x.MissingIndexGroups)
+					}
+					ImplicitConversions += len(s.QueryPlan.PlanAffectingConvert)
+				}
+			}
 			results = append(results, domain.PlanAnalisysBatchResult{
 				PlanHandle: plan.PlanHandle,
 				ServerHost: plan.Server.Host,
-				Results:    domain.PlanAnalisysResults{},
+				Results: domain.PlanAnalisysResults{
+					MissingIndexes:      MissingIndexes,
+					ImplicitConversions: ImplicitConversions,
+					LargeTableScans:     LargeTableScans,
+				},
 			})
-			continue
 		}
-		MissingIndexes := 0
-		ImplicitConversions := 0
-		LargeTableScans := 0
-		for _, b := range parsedPlan.Batches {
-			for _, s := range parsers.CollectAllStatements(b.Statements) {
-				if s.QueryPlan == nil {
-					continue
-				}
-				if x := s.QueryPlan.MissingIndexes; x != nil {
-					MissingIndexes += len(x.MissingIndexGroups)
-				}
-				ImplicitConversions += len(s.QueryPlan.PlanAffectingConvert)
-			}
-		}
-		results = append(results, domain.PlanAnalisysBatchResult{
-			PlanHandle: plan.PlanHandle,
-			ServerHost: plan.Server.Host,
-			Results: domain.PlanAnalisysResults{
-				MissingIndexes:      MissingIndexes,
-				ImplicitConversions: ImplicitConversions,
-				LargeTableScans:     LargeTableScans,
-			},
-		})
+		parseSpan.End()
 	}
 	if len(results) > 0 {
 		err2 := c.app.Command.SetPlanAnalisys.Handle(ctx, results)

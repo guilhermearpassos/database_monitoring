@@ -149,13 +149,38 @@ const PageTwo = () => {
   const drawerSampleId = searchParams.get('sampleId') || '';
 
   const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
-  const [servers, setServers] = useState<Array<ComboboxOption<string>>>([]);
-  const [availableDatabases, setAvailableDatabases] = useState<string[]>([]);
-  const [plans, setPlans] = useState<PlanAnalysisItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [serversError, setServersError] = useState<string | null>(null);
   const [refreshCounter, setRefreshCounter] = useState(0);
+  const startIso = timeRange.from.toISOString();
+  const endIso = timeRange.to.toISOString();
+  const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
+  const plansRequestKey = selectedServer
+    ? `${selectedServer}\0${startIso}\0${endIso}\0${dbParam}\0${issuesParam}\0${refreshCounter}`
+    : '';
+
+  const [serversState, setServersState] = useState<{
+    key: string;
+    servers: Array<ComboboxOption<string>>;
+    error: string | null;
+  }>({ key: '', servers: [], error: null });
+  const [plansState, setPlansState] = useState<{
+    key: string;
+    plans: PlanAnalysisItem[];
+    availableDatabases: string[];
+    error: string | null;
+  }>({ key: '', plans: [], availableDatabases: [], error: null });
+
+  const servers = serversState.servers;
+  const serversError = serversState.key === serversRequestKey ? serversState.error : null;
+  const plans = useMemo(
+    () => (plansRequestKey && plansState.key === plansRequestKey ? plansState.plans : []),
+    [plansRequestKey, plansState]
+  );
+  const availableDatabases = useMemo(
+    () => (plansRequestKey && plansState.key === plansRequestKey ? plansState.availableDatabases : []),
+    [plansRequestKey, plansState]
+  );
+  const loading = Boolean(plansRequestKey) && plansState.key !== plansRequestKey;
+  const error = plansRequestKey && plansState.key === plansRequestKey ? plansState.error : null;
 
   const handleRefresh = useCallback(() => {
     setTimeRange((prev) => resolveTimeRange(prev));
@@ -177,10 +202,9 @@ const PageTwo = () => {
   // Load servers for time range
   useEffect(() => {
     let cancelled = false;
-    setServersError(null);
     const params = new URLSearchParams({
-      start: timeRange.from.toISOString(),
-      end: timeRange.to.toISOString(),
+      start: startIso,
+      end: endIso,
       type: 'databases',
     });
     let sub: { unsubscribe: () => void } | undefined;
@@ -191,25 +215,39 @@ const PageTwo = () => {
       sub = response.subscribe({
         next: (result) => {
           if (!cancelled) {
-            setServers((result.data || []).map((s) => ({ label: s.label, value: s.value })));
+            setServersState({
+              key: serversRequestKey,
+              servers: (result.data || []).map((s) => ({ label: s.label, value: s.value })),
+              error: null,
+            });
           }
         },
         error: (err) => {
           if (!cancelled) {
-            setServersError(extractErrorMessage(err, 'Failed to load servers'));
+            setServersState((prev) => ({
+              ...prev,
+              key: serversRequestKey,
+              error: extractErrorMessage(err, 'Failed to load servers'),
+            }));
           }
         },
       });
     } catch (err) {
-      if (!cancelled) {
-        setServersError(extractErrorMessage(err, 'Failed to load servers'));
-      }
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setServersState((prev) => ({
+            ...prev,
+            key: serversRequestKey,
+            error: extractErrorMessage(err, 'Failed to load servers'),
+          }));
+        }
+      });
     }
     return () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [timeRange, refreshCounter]);
+  }, [startIso, endIso, serversRequestKey]);
 
   // Auto-select single server if none is chosen
   useEffect(() => {
@@ -220,20 +258,14 @@ const PageTwo = () => {
 
   // Load plan analysis items
   useEffect(() => {
-    if (!selectedServer) {
-      setPlans([]);
-      setAvailableDatabases([]);
-      setError(null);
-      setLoading(false);
+    if (!plansRequestKey) {
       return;
     }
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     const params = new URLSearchParams({
       server: selectedServer,
-      start: timeRange.from.toISOString(),
-      end: timeRange.to.toISOString(),
+      start: startIso,
+      end: endIso,
     });
     if (selectedDatabases.length > 0) {
       params.set('databases', selectedDatabases.join(','));
@@ -249,31 +281,42 @@ const PageTwo = () => {
       sub = response.subscribe({
         next: (result) => {
           if (!cancelled) {
-            setPlans(result.data?.plans || []);
-            setAvailableDatabases(result.data?.available_databases || []);
-            setLoading(false);
+            setPlansState({
+              key: plansRequestKey,
+              plans: result.data?.plans || [],
+              availableDatabases: result.data?.available_databases || [],
+              error: null,
+            });
           }
         },
         error: (err) => {
           if (!cancelled) {
-            setError(extractErrorMessage(err, 'Failed to load execution plans'));
-            setPlans([]);
-            setLoading(false);
+            setPlansState((prev) => ({
+              ...prev,
+              key: plansRequestKey,
+              plans: [],
+              error: extractErrorMessage(err, 'Failed to load execution plans'),
+            }));
           }
         },
       });
     } catch (err) {
-      if (!cancelled) {
-        setError(extractErrorMessage(err, 'Failed to load execution plans'));
-        setPlans([]);
-        setLoading(false);
-      }
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setPlansState((prev) => ({
+            ...prev,
+            key: plansRequestKey,
+            plans: [],
+            error: extractErrorMessage(err, 'Failed to load execution plans'),
+          }));
+        }
+      });
     }
     return () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [selectedServer, timeRange, selectedDatabases, selectedIssues, refreshCounter]);
+  }, [selectedServer, startIso, endIso, selectedDatabases, selectedIssues, plansRequestKey]);
 
   // Client-side refinements (locks toggle + search across SQL / convert expression / missing index table)
   const filteredPlans = useMemo(() => {

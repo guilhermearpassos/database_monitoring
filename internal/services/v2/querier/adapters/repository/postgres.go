@@ -17,6 +17,7 @@ import (
 	dbmv1 "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/v1"
 	"github.com/jmoiron/sqlx"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/exp/maps"
 	"google.golang.org/protobuf/proto"
@@ -34,6 +35,8 @@ func NewPostgresRepo(db *sqlx.DB) *PostgresRepo {
 var _ domain.SampleRepository = (*PostgresRepo)(nil)
 
 func (p *PostgresRepo) ListServers(ctx context.Context, start time.Time, end time.Time) ([]domain.ServerSummary, error) {
+	ctx, span := p.tracer.Start(ctx, "ListServers")
+	defer span.End()
 	q := `select distinct t.host, t.type_id  from snapshot s 
     inner join public.target t on t.id = s.target_id where snap_time between $1 and $2`
 	rows, err := p.db.QueryContext(ctx, q, start, end)
@@ -64,6 +67,8 @@ func (p *PostgresRepo) ListServers(ctx context.Context, start time.Time, end tim
 }
 
 func (p *PostgresRepo) ListSnapshots(ctx context.Context, databaseID string, start time.Time, end time.Time, pageNumber int, pageSize int, serverID string) ([]common_domain.DataBaseSnapshot, int, error) {
+	ctx, span := p.tracer.Start(ctx, "ListSnapshots")
+	defer span.End()
 	if pageNumber < 1 {
 		pageNumber = 1
 	}
@@ -93,18 +98,21 @@ inner join query_samples qs on qs.snap_id = si.id
 		_ = rows.Close()
 	}(rows)
 
-	fullCount, snapshots, err2 := parseSnapshotRows(rows)
+	fullCount, snapshots, err2 := p.parseSnapshotRows(ctx, rows)
 	if err2 != nil {
 		return snapshots, fullCount, fmt.Errorf("parsing snapshots: %w", err2)
 	}
 	slices.SortFunc(snapshots, func(a, b common_domain.DataBaseSnapshot) int {
 		return b.SnapInfo.Timestamp.Compare(a.SnapInfo.Timestamp)
 	})
+	span.SetAttributes(attribute.Int("snapshots_count", len(snapshots)), attribute.Int("full_count", fullCount))
 	return snapshots, fullCount, nil
 
 }
 
 func (p *PostgresRepo) GetSnapshot(ctx context.Context, id string) (common_domain.DataBaseSnapshot, error) {
+	ctx, span := p.tracer.Start(ctx, "GetSnapshot")
+	defer span.End()
 	q := `select s.f_id, s.snap_time, t.host, t.type_id, qs.f_id as sid, qs.data, count(*) OVER() AS full_count from snapshot s
 inner join public.target t on t.id = s.target_id
 inner join public.query_samples qs on s.id = qs.snap_id
@@ -116,7 +124,7 @@ where s.f_id = $1`
 	defer func(rows *sql.Rows) {
 		_ = rows.Close()
 	}(rows)
-	_, snapshots, err2 := parseSnapshotRows(rows)
+	_, snapshots, err2 := p.parseSnapshotRows(ctx, rows)
 
 	if err2 != nil {
 		return common_domain.DataBaseSnapshot{}, fmt.Errorf("getting snapshot %s: %w", id, err2)
@@ -124,10 +132,13 @@ where s.f_id = $1`
 	if len(snapshots) == 0 {
 		return common_domain.DataBaseSnapshot{}, custom_errors.NotFoundErr{Message: fmt.Sprintf("snapshot %s not found", id)}
 	}
+	span.SetAttributes(attribute.Int("samples_count", len(snapshots[0].Samples)))
 	return snapshots[0], nil
 }
 
 func (p *PostgresRepo) ListSnapshotSummaries(ctx context.Context, serverID string, start time.Time, end time.Time) ([]common_domain.SnapshotSummary, error) {
+	ctx, span := p.tracer.Start(ctx, "ListSnapshotSummaries")
+	defer span.End()
 	q := `select s.snap_time, s.f_id, t.host, t.type_id, qs.wait_event, count(qs.id), sum(qs.wait_time),
        sum(case when blocked=true then 1 else 0 end) as waiters,
        sum(case when blocker=true then 1 else 0 end) as blockers ,
@@ -239,7 +250,9 @@ group by s.snap_time, s.f_id, t.host, t.type_id, qs.wait_event`
 	return ret, nil
 }
 
-func parseSnapshotRows(rows *sql.Rows) (int, []common_domain.DataBaseSnapshot, error) {
+func (p *PostgresRepo) parseSnapshotRows(ctx context.Context, rows *sql.Rows) (int, []common_domain.DataBaseSnapshot, error) {
+	_, span := p.tracer.Start(ctx, "parseSnapshotRows")
+	defer span.End()
 	var err error
 	queriesBySnapId := make(map[string][]*common_domain.QuerySample)
 	snapInfos := make(map[string]common_domain.SnapInfo)
@@ -294,6 +307,8 @@ func parseSnapshotRows(rows *sql.Rows) (int, []common_domain.DataBaseSnapshot, e
 }
 
 func (p *PostgresRepo) GetExecutionPlan(ctx context.Context, planHandle string, server common_domain.ServerMeta) (*common_domain.ExecutionPlan, error) {
+	ctx, span := p.tracer.Start(ctx, "GetExecutionPlan")
+	defer span.End()
 	targetId, err := p.getTargetID(ctx, p.db, server.Host)
 	if err != nil {
 		return nil, fmt.Errorf("getting target id: %w", err)
@@ -336,6 +351,8 @@ func (p *PostgresRepo) getTargetID(ctx context.Context, tx sqlx.QueryerContext, 
 }
 
 func (p *PostgresRepo) ListPlansWithIssues(ctx context.Context, ServerID string, Start, End time.Time, pageSize, pageNumber int) ([]*domain.PlanWithIssue, error) {
+	ctx, span := p.tracer.Start(ctx, "ListPlansWithIssues")
+	defer span.End()
 	targetId, err := p.getTargetID(ctx, p.db, ServerID)
 	if err != nil {
 		return nil, fmt.Errorf("getting target id: %w", err)

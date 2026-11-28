@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { css } from '@emotion/css';
 import {
   Alert,
@@ -93,37 +93,64 @@ export const QueryDetailsComponent: React.FC<{
 }) => {
   const styles = useStyles2(getDrawerStyles);
 
-  const [historyStack, setHistoryStack] = useState<Array<{ snapId: string; sampleId: string }>>([]);
-  const [activeTarget, setActiveTarget] = useState<{ snapId: string; sampleId: string }>({
-    snapId: snapID,
-    sampleId: sampleID,
+  const incomingKey = `${snapID}\0${sampleID}\0${initialTab}`;
+  const incomingTargetKey = `${snapID}\0${sampleID}`;
+  const [navState, setNavState] = useState<{
+    rootKey: string;
+    activeTarget: { snapId: string; sampleId: string };
+    historyStack: Array<{ snapId: string; sampleId: string }>;
+    activeTab: DetailsTabId;
+    pendingInternalKey: string | null;
+  }>({
+    rootKey: incomingKey,
+    activeTarget: { snapId: snapID, sampleId: sampleID },
+    historyStack: [],
+    activeTab: initialTab,
+    pendingInternalKey: null,
   });
-  const [activeTab, setActiveTab] = useState<DetailsTabId>(initialTab);
-  const [queryDetails, setQueryDetails] = useState<QueryDetails | null>(null);
-  const [detailsLoading, setDetailsLoading] = useState(false);
-  const [detailsError, setDetailsError] = useState<string | null>(null);
-  const [refreshCounter, setRefreshCounter] = useState(0);
-  const lastInternalTargetRef = useRef<{ snapId: string; sampleId: string } | null>(null);
 
   // Sync when external selection changes (skip reset when triggered by internal blocking-chain navigation)
-  useEffect(() => {
-    const internal = lastInternalTargetRef.current;
-    if (internal && internal.snapId === snapID && internal.sampleId === sampleID) {
-      lastInternalTargetRef.current = null;
-      return;
+  if (navState.rootKey !== incomingKey) {
+    if (navState.pendingInternalKey === incomingTargetKey) {
+      setNavState((prev) => ({
+        ...prev,
+        rootKey: incomingKey,
+        pendingInternalKey: null,
+      }));
+    } else {
+      setNavState({
+        rootKey: incomingKey,
+        activeTarget: { snapId: snapID, sampleId: sampleID },
+        historyStack: [],
+        activeTab: initialTab,
+        pendingInternalKey: null,
+      });
     }
-    setActiveTarget({ snapId: snapID, sampleId: sampleID });
-    setHistoryStack([]);
-    setActiveTab(initialTab);
-  }, [snapID, sampleID, initialTab]);
+  }
+
+  const { activeTarget, historyStack, activeTab } = navState;
+  const setActiveTab = (tab: DetailsTabId) => setNavState((prev) => ({ ...prev, activeTab: tab }));
+
+  const [refreshCounter, setRefreshCounter] = useState(0);
+  const detailsRequestKey =
+    activeTarget.sampleId && activeTarget.snapId
+      ? `${activeTarget.snapId}\0${activeTarget.sampleId}\0${refreshCounter}`
+      : '';
+  const [detailsState, setDetailsState] = useState<{
+    key: string;
+    data: QueryDetails | null;
+    error: string | null;
+  }>({ key: '', data: null, error: null });
+
+  const queryDetails = detailsState.data;
+  const detailsLoading = Boolean(detailsRequestKey) && detailsState.key !== detailsRequestKey;
+  const detailsError = detailsRequestKey && detailsState.key === detailsRequestKey ? detailsState.error : null;
 
   useEffect(() => {
-    if (!activeTarget.sampleId || !activeTarget.snapId) {
+    if (!detailsRequestKey) {
       return;
     }
     let cancelled = false;
-    setDetailsLoading(true);
-    setDetailsError(null);
     const params = new URLSearchParams({
       sampleId: activeTarget.sampleId,
       snapId: activeTarget.snapId,
@@ -136,38 +163,46 @@ export const QueryDetailsComponent: React.FC<{
       sub = response.subscribe({
         next: (result) => {
           if (!cancelled) {
-            setQueryDetails(result.data);
-            setDetailsLoading(false);
+            setDetailsState({ key: detailsRequestKey, data: result.data, error: null });
           }
         },
         error: (err) => {
           if (!cancelled) {
-            setDetailsError(extractErrorMessage(err, 'Failed to load query details'));
-            setQueryDetails(null);
-            setDetailsLoading(false);
+            setDetailsState({
+              key: detailsRequestKey,
+              data: null,
+              error: extractErrorMessage(err, 'Failed to load query details'),
+            });
           }
         },
       });
     } catch (err) {
-      if (!cancelled) {
-        setDetailsError(extractErrorMessage(err, 'Failed to load query details'));
-        setQueryDetails(null);
-        setDetailsLoading(false);
-      }
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setDetailsState({
+            key: detailsRequestKey,
+            data: null,
+            error: extractErrorMessage(err, 'Failed to load query details'),
+          });
+        }
+      });
     }
     return () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [activeTarget.sampleId, activeTarget.snapId, refreshCounter]);
+  }, [activeTarget.sampleId, activeTarget.snapId, detailsRequestKey]);
 
   const fetchDetails = () => setRefreshCounter((c) => c + 1);
 
   const handleNavigateInChain = (nextSnapId: string, nextSampleId: string) => {
-    setHistoryStack((prev) => [...prev, activeTarget]);
     const nextTarget = { snapId: nextSnapId, sampleId: nextSampleId };
-    lastInternalTargetRef.current = nextTarget;
-    setActiveTarget(nextTarget);
+    setNavState((prev) => ({
+      ...prev,
+      historyStack: [...prev.historyStack, prev.activeTarget],
+      activeTarget: nextTarget,
+      pendingInternalKey: `${nextSnapId}\0${nextSampleId}`,
+    }));
     onSelectSample?.(nextSnapId, nextSampleId);
   };
 
@@ -176,9 +211,12 @@ export const QueryDetailsComponent: React.FC<{
       return;
     }
     const prevTarget = historyStack[historyStack.length - 1];
-    setHistoryStack((prev) => prev.slice(0, -1));
-    lastInternalTargetRef.current = prevTarget;
-    setActiveTarget(prevTarget);
+    setNavState((prev) => ({
+      ...prev,
+      historyStack: prev.historyStack.slice(0, -1),
+      activeTarget: prevTarget,
+      pendingInternalKey: `${prevTarget.snapId}\0${prevTarget.sampleId}`,
+    }));
     onSelectSample?.(prevTarget.snapId, prevTarget.sampleId);
   };
 

@@ -1,197 +1,169 @@
 import React, { useMemo } from 'react';
 import { css } from '@emotion/css';
-import { GrafanaTheme2, TimeRange } from '@grafana/data';
-import { Card, Tooltip, useStyles2, useTheme2 } from '@grafana/ui';
+import {
+  DataFrame,
+  EventBusSrv,
+  FieldType,
+  GrafanaTheme2,
+  LoadingState,
+  MutableDataFrame,
+  TimeRange,
+} from '@grafana/data';
+import { GraphDrawStyle } from '@grafana/schema';
+import { Card, LoadingPlaceholder, useStyles2, useTheme2 } from '@grafana/ui';
 import { DeadlockItem } from './types';
+import { MyGraph } from '../../pages/graph';
 
 const getStyles = (theme: GrafanaTheme2) => ({
-  legend: css`
+  chartContainer: css`
+    height: 240px;
+    width: 100%;
+  `,
+  emptyChart: css`
     display: flex;
     align-items: center;
-    gap: ${theme.spacing(2)};
-    flex-wrap: wrap;
+    justify-content: center;
+    height: 100%;
+    color: ${theme.colors.text.secondary};
+  `,
+  hint: css`
     font-size: ${theme.typography.bodySmall.fontSize};
     color: ${theme.colors.text.secondary};
   `,
-  legendDot: css`
-    display: inline-block;
-    width: 9px;
-    height: 9px;
-    border-radius: 2px;
-    margin-right: 5px;
-    vertical-align: middle;
-  `,
-  barsGrid: css`
-    display: grid;
-    grid-template-columns: repeat(12, 1fr);
-    gap: 6px;
-    align-items: end;
-    height: 76px;
-    border-bottom: 1px solid ${theme.colors.border.weak};
-    padding-bottom: 4px;
-  `,
-  barCol: css`
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-end;
-    height: 100%;
-  `,
-  barStack: css`
-    width: 100%;
-    max-width: 34px;
-    display: flex;
-    flex-direction: column-reverse;
-    gap: 1px;
-  `,
-  barSeg: css`
-    border-radius: 2px;
-    min-height: 4px;
-  `,
-  labelsGrid: css`
-    display: grid;
-    grid-template-columns: repeat(12, 1fr);
-    gap: 6px;
-    margin-top: 6px;
-    text-align: center;
-    font-size: 10px;
-    color: ${theme.colors.text.secondary};
-    font-family: ${theme.typography.fontFamilyMonospace};
-  `,
 });
 
-interface Bucket {
-  label: string;
-  reverse_order: number;
-  bookmark_lookup: number;
-  lock_upgrade: number;
-  other: number;
+const PATTERN_SERIES_META: Array<{ key: string; label: string }> = [
+  { key: 'reverse_order', label: 'Reverse-Order Cycle' },
+  { key: 'bookmark_lookup', label: 'Bookmark Lookup' },
+  { key: 'lock_upgrade', label: 'Lock Upgrade (S→X)' },
+  { key: 'parallel_exchange', label: 'Parallelism Exchange' },
+  { key: 'other', label: 'Other Lock Cycle' },
+];
+
+function chooseBucketIntervalMs(spanMs: number): number {
+  const MAX_POINTS = 1000;
+  let intervalMs: number;
+  if (spanMs <= 15 * 60_000) {
+    intervalMs = 10_000; // 10s
+  } else if (spanMs <= 2 * 3_600_000) {
+    intervalMs = 60_000; // 1m
+  } else if (spanMs <= 12 * 3_600_000) {
+    intervalMs = 5 * 60_000; // 5m
+  } else if (spanMs <= 48 * 3_600_000) {
+    intervalMs = 15 * 60_000; // 15m
+  } else if (spanMs <= 7 * 86_400_000) {
+    intervalMs = 3_600_000; // 1h
+  } else {
+    intervalMs = 6 * 3_600_000; // 6h
+  }
+  return Math.max(intervalMs, Math.ceil(spanMs / Math.max(1, MAX_POINTS - 1)));
+}
+
+export function buildDeadlocksDataFrame(deadlocks: DeadlockItem[], timeRange: TimeRange): DataFrame[] {
+  if (deadlocks.length === 0) {
+    return [];
+  }
+  const fromMs = timeRange.from.valueOf();
+  const toMs = timeRange.to.valueOf();
+  const spanMs = Math.max(60_000, toMs - fromMs);
+  const intervalMs = chooseBucketIntervalMs(spanMs);
+  const points = Math.min(1000, Math.max(1, Math.floor(spanMs / intervalMs) + 1));
+
+  const times: number[] = [];
+  for (let i = 0; i < points; i++) {
+    times.push(fromMs + i * intervalMs);
+  }
+
+  const seriesByPattern = new Map<string, number[]>();
+  for (const dl of deadlocks) {
+    const tsMs = new Date(dl.timestamp).getTime();
+    if (!Number.isFinite(tsMs) || tsMs < fromMs || tsMs > toMs) {
+      continue;
+    }
+    const idx = Math.min(points - 1, Math.floor((tsMs - fromMs) / intervalMs));
+    if (!Number.isFinite(idx) || idx < 0 || idx >= points) {
+      continue;
+    }
+    const rawPattern = dl.diagnosis?.pattern || '';
+    const match = PATTERN_SERIES_META.find((m) => m.key === rawPattern);
+    const label = match ? match.label : 'Other Lock Cycle';
+    let arr = seriesByPattern.get(label);
+    if (!arr) {
+      arr = new Array<number>(points).fill(0);
+      seriesByPattern.set(label, arr);
+    }
+    arr[idx] += 1;
+  }
+
+  if (seriesByPattern.size === 0) {
+    return [];
+  }
+
+  const frame = new MutableDataFrame({
+    name: 'Deadlocks Over Time',
+    fields: [{ name: 'time', type: FieldType.time, values: times }],
+  });
+
+  // Preserve consistent legend/stack ordering across patterns
+  for (const meta of PATTERN_SERIES_META) {
+    const values = seriesByPattern.get(meta.label);
+    if (values) {
+      frame.addField({ name: meta.label, type: FieldType.number, values });
+    }
+  }
+
+  return [frame];
 }
 
 export const DeadlocksTimeline: React.FC<{
   deadlocks: DeadlockItem[];
   timeRange: TimeRange;
-}> = ({ deadlocks, timeRange }) => {
+  loading?: boolean;
+  onTimeRangeChange: (range: TimeRange) => void;
+}> = ({ deadlocks, timeRange, loading = false, onTimeRangeChange }) => {
   const styles = useStyles2(getStyles);
   const theme = useTheme2();
+  const eventBus = useMemo(() => new EventBusSrv(), []);
 
-  const { buckets, maxTotal } = useMemo(() => {
-    const count = 12;
-    const fromMs = timeRange.from.valueOf();
-    const toMs = timeRange.to.valueOf();
-    const spanMs = Math.max(60_000, toMs - fromMs);
-    const stepMs = spanMs / count;
+  const frames = useMemo(() => buildDeadlocksDataFrame(deadlocks, timeRange), [deadlocks, timeRange]);
 
-    const multiDay = spanMs > 86_400_000;
-    const list: Bucket[] = [];
-    for (let i = 0; i < count; i++) {
-      const d = new Date(fromMs + i * stepMs);
-      const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      const label = multiDay
-        ? `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${hhmm}`
-        : hhmm;
-      list.push({ label, reverse_order: 0, bookmark_lookup: 0, lock_upgrade: 0, other: 0 });
-    }
-
-    for (const dl of deadlocks) {
-      const ts = new Date(dl.timestamp).getTime();
-      if (!Number.isFinite(ts) || ts < fromMs || ts > toMs) {
-        continue;
-      }
-      const idx = Math.min(count - 1, Math.floor((ts - fromMs) / stepMs));
-      const p = dl.diagnosis?.pattern || '';
-      if (p === 'reverse_order') {
-        list[idx].reverse_order++;
-      } else if (p === 'bookmark_lookup') {
-        list[idx].bookmark_lookup++;
-      } else if (p === 'lock_upgrade') {
-        list[idx].lock_upgrade++;
-      } else {
-        list[idx].other++;
-      }
-    }
-
-    const peak = Math.max(
-      1,
-      ...list.map((b) => b.reverse_order + b.bookmark_lookup + b.lock_upgrade + b.other)
-    );
-    return { buckets: list, maxTotal: peak };
-  }, [deadlocks, timeRange]);
-
-  const colors = {
-    reverse_order: theme.colors.error.main,
-    bookmark_lookup: theme.colors.warning.main,
-    lock_upgrade: '#a352cc',
-    other: theme.colors.primary.main,
-  };
-  const scale = 60 / maxTotal;
+  const seriesColors = useMemo<Record<string, string>>(
+    () => ({
+      'Reverse-Order Cycle': theme.colors.error.main,
+      'Bookmark Lookup': theme.colors.warning.main,
+      'Lock Upgrade (S→X)': '#a352cc',
+      'Parallelism Exchange': theme.colors.primary.main,
+      'Other Lock Cycle': theme.colors.info.main,
+    }),
+    [theme]
+  );
 
   return (
     <Card>
       <Card.Heading>Deadlocks Over Time</Card.Heading>
       <Card.Actions>
-        <div className={styles.legend}>
-          <span>
-            <span className={styles.legendDot} style={{ background: colors.reverse_order }} />
-            Reverse-Order Cycle
-          </span>
-          <span>
-            <span className={styles.legendDot} style={{ background: colors.bookmark_lookup }} />
-            Bookmark Lookup
-          </span>
-          <span>
-            <span className={styles.legendDot} style={{ background: colors.lock_upgrade }} />
-            Lock Upgrade (S→X)
-          </span>
-          <span>
-            <span className={styles.legendDot} style={{ background: colors.other }} />
-            Parallelism / Other
-          </span>
-        </div>
+        <span className={styles.hint}>Drag to zoom · Click legend to filter</span>
       </Card.Actions>
       <Card.Description>
-        <div className={styles.barsGrid}>
-          {buckets.map((b, idx) => {
-            const total = b.reverse_order + b.bookmark_lookup + b.lock_upgrade + b.other;
-            return (
-              <div key={idx} className={styles.barCol}>
-                {total > 0 && (
-                  <Tooltip
-                    content={`${b.label}: ${total} deadlock(s) (Reverse: ${b.reverse_order}, Lookup: ${b.bookmark_lookup}, Upgrade: ${b.lock_upgrade}, Other: ${b.other})`}
-                  >
-                    <div className={styles.barStack}>
-                      {b.reverse_order > 0 && (
-                        <div
-                          className={styles.barSeg}
-                          style={{ height: b.reverse_order * scale, background: colors.reverse_order }}
-                        />
-                      )}
-                      {b.bookmark_lookup > 0 && (
-                        <div
-                          className={styles.barSeg}
-                          style={{ height: b.bookmark_lookup * scale, background: colors.bookmark_lookup }}
-                        />
-                      )}
-                      {b.lock_upgrade > 0 && (
-                        <div
-                          className={styles.barSeg}
-                          style={{ height: b.lock_upgrade * scale, background: colors.lock_upgrade }}
-                        />
-                      )}
-                      {b.other > 0 && (
-                        <div className={styles.barSeg} style={{ height: b.other * scale, background: colors.other }} />
-                      )}
-                    </div>
-                  </Tooltip>
-                )}
-              </div>
-            );
-          })}
-        </div>
-        <div className={styles.labelsGrid}>
-          {buckets.map((b, idx) => (
-            <div key={idx}>{b.label}</div>
-          ))}
+        <div className={styles.chartContainer}>
+          {loading && deadlocks.length === 0 ? (
+            <LoadingPlaceholder text="Loading deadlocks chart..." />
+          ) : frames.length > 0 ? (
+            <MyGraph
+              data={frames}
+              loadingState={loading ? LoadingState.Loading : LoadingState.Done}
+              eventBus={eventBus}
+              timeRange={timeRange}
+              onTimeRangeChange={onTimeRangeChange}
+              height={240}
+              drawStyle={GraphDrawStyle.Bars}
+              stacked
+              unit="short"
+              seriesColors={seriesColors}
+            />
+          ) : (
+            <div className={styles.emptyChart}>No deadlocks captured in the selected time range.</div>
+          )}
         </div>
       </Card.Description>
     </Card>

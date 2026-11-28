@@ -119,12 +119,23 @@ const getStyles = (theme: GrafanaTheme2) => ({
 export function QueryEditor({ query, onChange, onRunQuery, datasource }: Props) {
   const styles = useStyles2(getStyles);
   const [serverOptions, setServerOptions] = useState<Array<ComboboxOption<string>>>([]);
-  const [serverDbOptions, setServerDbOptions] = useState<Array<ComboboxOption<string>>>([]);
-  const [snapshotOptions, setSnapshotOptions] = useState<Array<ComboboxOption<string>>>([]);
+  const [serverDbState, setServerDbState] = useState<{ key: string; options: Array<ComboboxOption<string>> }>({
+    key: '',
+    options: [],
+  });
+  const [snapshotState, setSnapshotState] = useState<{ key: string; options: Array<ComboboxOption<string>> }>({
+    key: '',
+    options: [],
+  });
 
   const queryType = query.queryType || 'chart';
   const needsServer = queryType !== 'servers';
   const isPlanQuery = queryType === 'plan_analysis' || queryType === 'plan_analysis_summary';
+  const server = query.database || '';
+  const serverDbKey = server && !server.startsWith('$') && (isPlanQuery || queryType === 'snapshot') ? server : '';
+  const snapshotKey = server && !server.startsWith('$') && queryType === 'snapshot' ? server : '';
+  const serverDbOptions = serverDbKey && serverDbState.key === serverDbKey ? serverDbState.options : [];
+  const snapshotOptions = snapshotKey && snapshotState.key === snapshotKey ? snapshotState.options : [];
 
   useEffect(() => {
     let active = true;
@@ -139,38 +150,34 @@ export function QueryEditor({ query, onChange, onRunQuery, datasource }: Props) 
   }, [datasource]);
 
   useEffect(() => {
-    let active = true;
-    const server = query.database || '';
-    if (!server || server.startsWith('$') || (!isPlanQuery && queryType !== 'snapshot')) {
-      setServerDbOptions([]);
+    if (!serverDbKey) {
       return;
     }
-    datasource.getServerDatabaseOptions(server).then((opts) => {
+    let active = true;
+    datasource.getServerDatabaseOptions(serverDbKey).then((opts) => {
       if (active) {
-        setServerDbOptions(opts);
+        setServerDbState({ key: serverDbKey, options: opts });
       }
     });
     return () => {
       active = false;
     };
-  }, [datasource, query.database, isPlanQuery, queryType]);
+  }, [datasource, serverDbKey]);
 
   useEffect(() => {
-    let active = true;
-    const server = query.database || '';
-    if (!server || server.startsWith('$') || queryType !== 'snapshot') {
-      setSnapshotOptions([]);
+    if (!snapshotKey) {
       return;
     }
-    datasource.getSnapshotOptions(server).then((opts) => {
+    let active = true;
+    datasource.getSnapshotOptions(snapshotKey).then((opts) => {
       if (active) {
-        setSnapshotOptions(opts);
+        setSnapshotState({ key: snapshotKey, options: opts });
       }
     });
     return () => {
       active = false;
     };
-  }, [datasource, query.database, queryType]);
+  }, [datasource, snapshotKey]);
 
   const updateAndRun = (patch: Partial<MyQuery>) => {
     onChange({ ...query, ...patch });

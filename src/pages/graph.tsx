@@ -38,6 +38,7 @@ interface Props {
     drawStyle?: GraphDrawStyle;
     stacked?: boolean;
     unit?: string;
+    seriesColors?: Record<string, string>;
 }
 
 function setSeriesHiddenInConfig(
@@ -100,6 +101,7 @@ export function MyGraph({
                             drawStyle = GraphDrawStyle.Bars,
                             stacked = true,
                             unit = "short",
+                            seriesColors,
                         }: Props) {
     const theme = useTheme2();
 
@@ -124,9 +126,7 @@ export function MyGraph({
         resizeObserver.observe(containerRef.current);
         return () => resizeObserver.disconnect();
     }, []);
-    // Store visibility overrides separately
-    const [visibilityOverrides, setVisibilityOverrides] = useState<FieldConfigSource<GraphFieldConfig>['overrides']>([]);
-
+    // Store visibility overrides keyed by the current series set so they reset automatically when series change
     const allSeriesLabels = useMemo(() => {
         const names: string[] = [];
         for (const frame of data) {
@@ -140,9 +140,15 @@ export function MyGraph({
     }, [data]);
 
     const seriesKey = allSeriesLabels.join('\0');
-    useEffect(() => {
-        setVisibilityOverrides([]);
-    }, [seriesKey]);
+    const [visibilityState, setVisibilityState] = useState<{
+        seriesKey: string;
+        overrides: FieldConfigSource<GraphFieldConfig>['overrides'];
+    }>({ seriesKey: '', overrides: [] });
+
+    const visibilityOverrides = useMemo(
+        () => (visibilityState.seriesKey === seriesKey ? visibilityState.overrides : []),
+        [visibilityState, seriesKey]
+    );
 
     // Compute fieldConfig with colors based on data
     const fieldConfig = useMemo<FieldConfigSource<GraphFieldConfig>>(() => {
@@ -152,6 +158,25 @@ export function MyGraph({
 
         if (data[0]?.fields) {
             for (const field of data[0].fields) {
+                if (field.type === 'time') {
+                    continue;
+                }
+                const explicitColor = seriesColors?.[field.name];
+                if (explicitColor) {
+                    colorOverrides.push({
+                        matcher: { id: "byName", options: field.name },
+                        properties: [
+                            {
+                                id: "color",
+                                value: {
+                                    mode: "fixed",
+                                    fixedColor: explicitColor,
+                                },
+                            },
+                        ],
+                    });
+                    continue;
+                }
                 const color = getWaitEventColorNoDefault(field.name);
                 if (!color) {
                     missing.push(field.name);
@@ -172,7 +197,7 @@ export function MyGraph({
             }
         }
 
-        if (missing.length > 0) {
+        if (!seriesColors && missing.length > 0) {
             console.warn("Missing colors for:", missing);
         }
 
@@ -197,7 +222,7 @@ export function MyGraph({
             },
             overrides: [...colorOverrides, ...visibilityOverrides],
         };
-    }, [data, visibilityOverrides, drawStyle, stacked, unit]);
+    }, [data, visibilityOverrides, drawStyle, stacked, unit, seriesColors]);
 
     const panelContext: PanelContext = useMemo(
         () => ({
@@ -218,21 +243,22 @@ export function MyGraph({
         return;
       }
       const labels = Array.isArray(label) ? label : [label];
-                setVisibilityOverrides((overrides) => {
+                setVisibilityState((prev) => {
+                    const currentOverrides = prev.seriesKey === seriesKey ? prev.overrides : [];
                     const nextConfig = labels.reduce<FieldConfigSource<GraphFieldConfig>>(
                         (nextCfg, seriesLabel) => setSeriesHiddenInConfig(nextCfg, seriesLabel, mode, allSeriesLabels),
                         {
                             defaults: {},
-                            overrides,
+                            overrides: currentOverrides,
                         }
                     );
 
-                    return nextConfig.overrides ?? [];
+                    return { seriesKey, overrides: nextConfig.overrides ?? [] };
                 });
 
             },
         }),
-        [eventBus, onTimeRangeChange, allSeriesLabels]
+        [eventBus, onTimeRangeChange, allSeriesLabels, seriesKey]
     );
 //  useEffect(() => {
 //    if (!onTimeRangeChange) {

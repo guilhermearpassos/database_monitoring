@@ -3,6 +3,8 @@ package parsers
 import (
 	"encoding/xml"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain"
 	dbmv1 "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/v1"
@@ -130,6 +132,7 @@ type OperatorHeader struct {
 	EstimateRowsRead float64 `xml:"EstimateRowsRead,attr"`
 	EstimatedCost    float64 `xml:"EstimatedTotalSubtreeCost,attr"`
 	TableCardinality string  `xml:"TableCardinality,attr"`
+	AvgRowSize       int32   `xml:"AvgRowSize,attr"`
 	Parallel         string  `xml:"Parallel,attr"`
 }
 
@@ -139,32 +142,35 @@ type RelOp struct {
 	OperatorHeader
 
 	// Common elements that can appear in any RelOp
-	OutputList    []OutputColumn `xml:"OutputList>ColumnReference"`
+	OutputList    []ColumnRef    `xml:"OutputList>ColumnReference"`
 	DefinedValues []DefinedValue `xml:"DefinedValues>DefinedValue"`
+	Warnings      *RelOpWarnings `xml:"Warnings"`
 
 	// Operation-specific child elements that may contain nested RelOps
-	Action          *ActionOp          `xml:"Action"`
-	Aggregate       *AggregateOp       `xml:"Aggregate"`
-	Assert          *AssertOp          `xml:"Assert"`
-	Compute         *ComputeOp         `xml:"Compute"`
-	ComputeScalar   *ComputeScalarOp   `xml:"ComputeScalar"`
-	Delete          *DeleteOp          `xml:"Delete"`
-	Filter          *FilterOp          `xml:"Filter"`
-	Hash            *HashOp            `xml:"Hash"`
-	Insert          *InsertOp          `xml:"Insert"`
-	Merge           *MergeOp           `xml:"Merge"`
-	NestedLoops     *NestedLoopsOp     `xml:"NestedLoops"`
-	Parallelism     *ParallelismOp     `xml:"Parallelism"`
-	Remote          *RemoteOp          `xml:"Remote"`
-	RemoteQuery     *RemoteQueryOp     `xml:"RemoteQuery"`
-	Segment         *SegmentOp         `xml:"Segment"`
-	Sequence        *SequenceOp        `xml:"Sequence"`
-	Sort            *SortOp            `xml:"Sort"`
-	Spool           *SpoolOp           `xml:"Spool"`
-	StreamAggregate *StreamAggregateOp `xml:"StreamAggregate"`
-	Top             *TopOp             `xml:"Top"`
-	TopSort         *TopSortOp         `xml:"TopSort"`
-	Update          *UpdateOp          `xml:"Update"`
+	Action              *ActionOp              `xml:"Action"`
+	Aggregate           *AggregateOp           `xml:"Aggregate"`
+	Assert              *AssertOp              `xml:"Assert"`
+	Compute             *ComputeOp             `xml:"Compute"`
+	ComputeScalar       *ComputeScalarOp       `xml:"ComputeScalar"`
+	Delete              *DeleteOp              `xml:"Delete"`
+	Filter              *FilterOp              `xml:"Filter"`
+	Hash                *HashOp                `xml:"Hash"`
+	Insert              *InsertOp              `xml:"Insert"`
+	Merge               *MergeOp               `xml:"Merge"`
+	NestedLoops         *NestedLoopsOp         `xml:"NestedLoops"`
+	Parallelism         *ParallelismOp         `xml:"Parallelism"`
+	Remote              *RemoteOp              `xml:"Remote"`
+	RemoteQuery         *RemoteQueryOp         `xml:"RemoteQuery"`
+	RemoteScan          *RemoteScanOp          `xml:"RemoteScan"`
+	Segment             *SegmentOp             `xml:"Segment"`
+	Sequence            *SequenceOp            `xml:"Sequence"`
+	Sort                *SortOp                `xml:"Sort"`
+	Spool               *SpoolOp               `xml:"Spool"`
+	StreamAggregate     *StreamAggregateOp     `xml:"StreamAggregate"`
+	TableValuedFunction *TableValuedFunctionOp `xml:"TableValuedFunction"`
+	Top                 *TopOp                 `xml:"Top"`
+	TopSort             *TopSortOp             `xml:"TopSort"`
+	Update              *UpdateOp              `xml:"Update"`
 
 	// Leaf operations (no nested RelOps, just details)
 	IndexScan *IndexScanOp `xml:"IndexScan"`
@@ -177,11 +183,13 @@ type ActionOp struct {
 }
 
 type AggregateOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	GroupBy []ColumnRef `xml:"GroupBy>ColumnReference"`
+	RelOp   []RelOp     `xml:"RelOp"`
 }
 
 type AssertOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	Predicate *PredicateOp `xml:"Predicate"`
+	RelOp     []RelOp      `xml:"RelOp"`
 }
 
 type ComputeOp struct {
@@ -192,27 +200,39 @@ type ComputeScalarOp struct {
 }
 
 type DeleteOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	Object    []PlanObject `xml:"Object"`
+	Predicate *PredicateOp `xml:"Predicate"`
+	RelOp     []RelOp      `xml:"RelOp"`
 }
 
 type FilterOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	Predicate *PredicateOp `xml:"Predicate"`
+	RelOp     []RelOp      `xml:"RelOp"`
 }
 
 type HashOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	HashKeysBuild []ColumnRef  `xml:"HashKeysBuild>ColumnReference"`
+	HashKeysProbe []ColumnRef  `xml:"HashKeysProbe>ColumnReference"`
+	ProbeResidual *PredicateOp `xml:"ProbeResidual"`
+	RelOp         []RelOp      `xml:"RelOp"`
 }
 
 type InsertOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	Object []PlanObject `xml:"Object"`
+	RelOp  []RelOp      `xml:"RelOp"`
 }
 
 type MergeOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	InnerSideJoinColumns []ColumnRef  `xml:"InnerSideJoinColumns>ColumnReference"`
+	OuterSideJoinColumns []ColumnRef  `xml:"OuterSideJoinColumns>ColumnReference"`
+	Residual             *PredicateOp `xml:"Residual"`
+	RelOp                []RelOp      `xml:"RelOp"`
 }
 
 type NestedLoopsOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	OuterReferences []ColumnRef  `xml:"OuterReferences>ColumnReference"`
+	Predicate       *PredicateOp `xml:"Predicate"`
+	RelOp           []RelOp      `xml:"RelOp"`
 }
 
 type ParallelismOp struct {
@@ -227,8 +247,13 @@ type RemoteQueryOp struct {
 	RelOp []RelOp `xml:"RelOp"`
 }
 
+type RemoteScanOp struct {
+	RemoteObject string `xml:"RemoteObject,attr"`
+}
+
 type SegmentOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	GroupBy []ColumnRef `xml:"GroupBy>ColumnReference"`
+	RelOp   []RelOp     `xml:"RelOp"`
 }
 
 type SequenceOp struct {
@@ -236,8 +261,9 @@ type SequenceOp struct {
 }
 
 type SortOp struct {
-	OrderBy SortDetails `xml:"OrderBy"`
-	RelOp   []RelOp     `xml:"RelOp"`
+	Distinct string  `xml:"Distinct,attr"`
+	OrderBy  OrderBy `xml:"OrderBy"`
+	RelOp    []RelOp `xml:"RelOp"`
 }
 
 type SpoolOp struct {
@@ -245,32 +271,54 @@ type SpoolOp struct {
 }
 
 type StreamAggregateOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	GroupBy []ColumnRef `xml:"GroupBy>ColumnReference"`
+	RelOp   []RelOp     `xml:"RelOp"`
+}
+
+type TableValuedFunctionOp struct {
+	Object    PlanObject   `xml:"Object"`
+	Predicate *PredicateOp `xml:"Predicate"`
+	RelOp     []RelOp      `xml:"RelOp"`
 }
 
 type TopOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	IsPercent     string       `xml:"IsPercent,attr"`
+	WithTies      string       `xml:"WithTies,attr"`
+	TopExpression *PredicateOp `xml:"TopExpression"`
+	RelOp         []RelOp      `xml:"RelOp"`
 }
 
 type TopSortOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	Distinct string  `xml:"Distinct,attr"`
+	Rows     string  `xml:"Rows,attr"`
+	OrderBy  OrderBy `xml:"OrderBy"`
+	RelOp    []RelOp `xml:"RelOp"`
 }
 
 type UpdateOp struct {
-	RelOp []RelOp `xml:"RelOp"`
+	Object    []PlanObject `xml:"Object"`
+	Predicate *PredicateOp `xml:"Predicate"`
+	RelOp     []RelOp      `xml:"RelOp"`
 }
 
 // Leaf operations (no nested RelOps)
 type IndexScanOp struct {
-	Object IndexScanDetails `xml:"Object"`
+	Lookup         string          `xml:"Lookup,attr"`
+	Ordered        string          `xml:"Ordered,attr"`
+	ScanDirection  string          `xml:"ScanDirection,attr"`
+	Object         PlanObject      `xml:"Object"`
+	SeekPredicates *SeekPredicates `xml:"SeekPredicates"`
+	Predicate      *PredicateOp    `xml:"Predicate"`
 }
 
 type TableScanOp struct {
-	Object TableScanDetails `xml:"Object"`
+	Ordered   string       `xml:"Ordered,attr"`
+	Object    PlanObject   `xml:"Object"`
+	Predicate *PredicateOp `xml:"Predicate"`
 }
 
 // Details structures
-type IndexScanDetails struct {
+type PlanObject struct {
 	Database  string `xml:"Database,attr"`
 	Schema    string `xml:"Schema,attr"`
 	Table     string `xml:"Table,attr"`
@@ -279,22 +327,63 @@ type IndexScanDetails struct {
 	Storage   string `xml:"Storage,attr"`
 }
 
-type TableScanDetails struct {
+type PredicateOp struct {
+	ScalarOperator ScalarOperator `xml:"ScalarOperator"`
+}
+
+type ScalarOperator struct {
+	ScalarString string `xml:"ScalarString,attr"`
+}
+
+type SeekPredicates struct {
+	SeekPredicateNew []SeekPredicateNew `xml:"SeekPredicateNew"`
+	SeekPredicate    []SeekKeys         `xml:"SeekPredicate"`
+}
+
+type SeekPredicateNew struct {
+	SeekKeys []SeekKeys `xml:"SeekKeys"`
+}
+
+type SeekKeys struct {
+	Prefix     *SeekRange `xml:"Prefix"`
+	StartRange *SeekRange `xml:"StartRange"`
+	EndRange   *SeekRange `xml:"EndRange"`
+}
+
+type SeekRange struct {
+	ScanType         string           `xml:"ScanType,attr"`
+	RangeColumns     []ColumnRef      `xml:"RangeColumns>ColumnReference"`
+	RangeExpressions []ScalarOperator `xml:"RangeExpressions>ScalarOperator"`
+}
+
+type OrderBy struct {
+	Columns []OrderByColumn `xml:"OrderByColumn"`
+}
+
+type OrderByColumn struct {
+	Ascending       string    `xml:"Ascending,attr"`
+	ColumnReference ColumnRef `xml:"ColumnReference"`
+}
+
+type ColumnRef struct {
 	Database string `xml:"Database,attr"`
 	Schema   string `xml:"Schema,attr"`
 	Table    string `xml:"Table,attr"`
+	Alias    string `xml:"Alias,attr"`
+	Column   string `xml:"Column,attr"`
 }
 
-type SortDetails struct {
-	Columns []SortColumn `xml:"ColumnReference"`
+type RelOpWarnings struct {
+	NoJoinPredicate         string         `xml:"NoJoinPredicate,attr"`
+	ColumnsWithNoStatistics []ColumnRef    `xml:"ColumnsWithNoStatistics>ColumnReference"`
+	SpillToTempDb           []SpillWarning `xml:"SpillToTempDb"`
+	SortSpillDetails        []SpillWarning `xml:"SortSpillDetails"`
+	HashSpillDetails        []SpillWarning `xml:"HashSpillDetails"`
+	UnmatchedIndexes        []PlanObject   `xml:"UnmatchedIndexes>Parameterization>Object"`
 }
 
-type SortColumn struct {
-	Column string `xml:"Column,attr"`
-}
-
-type OutputColumn struct {
-	Column string `xml:"Column,attr"`
+type SpillWarning struct {
+	SpillLevel string `xml:"SpillLevel,attr"`
 }
 
 type DefinedValue struct {
@@ -361,6 +450,9 @@ func (r *RelOp) GetAllChildren() []RelOp {
 	}
 	if r.StreamAggregate != nil {
 		children = append(children, r.StreamAggregate.RelOp...)
+	}
+	if r.TableValuedFunction != nil {
+		children = append(children, r.TableValuedFunction.RelOp...)
 	}
 	if r.Top != nil {
 		children = append(children, r.Top.RelOp...)
@@ -502,6 +594,310 @@ func PlanToProto(handle string, server common_domain.ServerMeta, plan *ParsedExe
 		Nodes:      nodes,
 	}, nil
 }
+func cleanSQLIdent(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '[' && s[len(s)-1] == ']' {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+func parseBoolAttr(s string) bool {
+	s = strings.TrimSpace(strings.ToLower(s))
+	return s == "1" || s == "true"
+}
+
+func formatColumnRef(c ColumnRef) string {
+	col := cleanSQLIdent(c.Column)
+	if col == "" {
+		return ""
+	}
+	tbl := cleanSQLIdent(c.Alias)
+	if tbl == "" {
+		tbl = cleanSQLIdent(c.Table)
+	}
+	if tbl != "" {
+		return tbl + "." + col
+	}
+	return col
+}
+
+func formatColumnRefs(refs []ColumnRef) []string {
+	if len(refs) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(refs))
+	out := make([]string, 0, len(refs))
+	for _, r := range refs {
+		f := formatColumnRef(r)
+		if f == "" {
+			continue
+		}
+		if _, dup := seen[f]; dup {
+			continue
+		}
+		seen[f] = struct{}{}
+		out = append(out, f)
+	}
+	return out
+}
+
+func scanTypeToSymbol(scanType string) string {
+	switch strings.ToUpper(strings.TrimSpace(scanType)) {
+	case "EQ":
+		return "="
+	case "GE":
+		return ">="
+	case "GT":
+		return ">"
+	case "LE":
+		return "<="
+	case "LT":
+		return "<"
+	case "NE":
+		return "<>"
+	default:
+		if scanType == "" {
+			return "="
+		}
+		return scanType
+	}
+}
+
+func formatSeekRange(sr *SeekRange) []string {
+	if sr == nil {
+		return nil
+	}
+	op := scanTypeToSymbol(sr.ScanType)
+	n := len(sr.RangeColumns)
+	if len(sr.RangeExpressions) > n {
+		n = len(sr.RangeExpressions)
+	}
+	out := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		var col, expr string
+		if i < len(sr.RangeColumns) {
+			col = formatColumnRef(sr.RangeColumns[i])
+		}
+		if i < len(sr.RangeExpressions) {
+			expr = strings.TrimSpace(sr.RangeExpressions[i].ScalarString)
+		}
+		switch {
+		case col != "" && expr != "":
+			out = append(out, fmt.Sprintf("%s %s %s", col, op, expr))
+		case expr != "":
+			out = append(out, expr)
+		case col != "":
+			out = append(out, col)
+		}
+	}
+	return out
+}
+
+func formatSeekPredicates(sp *SeekPredicates) []string {
+	if sp == nil {
+		return nil
+	}
+	var keys []SeekKeys
+	for _, spn := range sp.SeekPredicateNew {
+		keys = append(keys, spn.SeekKeys...)
+	}
+	keys = append(keys, sp.SeekPredicate...)
+	var out []string
+	for _, sk := range keys {
+		var parts []string
+		parts = append(parts, formatSeekRange(sk.Prefix)...)
+		parts = append(parts, formatSeekRange(sk.StartRange)...)
+		parts = append(parts, formatSeekRange(sk.EndRange)...)
+		if len(parts) > 0 {
+			out = append(out, strings.Join(parts, " AND "))
+		}
+	}
+	return out
+}
+
+func formatOrderBy(ob OrderBy) []string {
+	if len(ob.Columns) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ob.Columns))
+	for _, c := range ob.Columns {
+		col := formatColumnRef(c.ColumnReference)
+		if col == "" {
+			continue
+		}
+		dir := "ASC"
+		if strings.TrimSpace(c.Ascending) == "0" || strings.EqualFold(strings.TrimSpace(c.Ascending), "false") {
+			dir = "DESC"
+		}
+		out = append(out, col+" "+dir)
+	}
+	return out
+}
+
+func applyPlanObject(d *dbmv1.PlanNode_Details, obj PlanObject) {
+	if obj.Database != "" && d.Database == "" {
+		d.Database = cleanSQLIdent(obj.Database)
+	}
+	if obj.Schema != "" && d.Schema == "" {
+		d.Schema = cleanSQLIdent(obj.Schema)
+	}
+	if obj.Table != "" && d.Table == "" {
+		d.Table = cleanSQLIdent(obj.Table)
+	}
+	if obj.Index != "" && d.Index == "" {
+		d.Index = cleanSQLIdent(obj.Index)
+	}
+	if obj.IndexKind != "" && d.IndexKind == "" {
+		d.IndexKind = strings.TrimSpace(obj.IndexKind)
+	}
+}
+
+func buildPlanNodeDetails(n RelOp) *dbmv1.PlanNode_Details {
+	d := &dbmv1.PlanNode_Details{
+		NodeId:           n.NodeId,
+		EstimateRowsRead: n.EstimateRowsRead,
+		AvgRowSize:       n.AvgRowSize,
+		OutputColumns:    formatColumnRefs(n.OutputList),
+	}
+	if tc := strings.TrimSpace(n.TableCardinality); tc != "" {
+		if parsed, err := strconv.ParseFloat(tc, 64); err == nil && parsed > 0 {
+			d.TableCardinality = parsed
+		}
+	}
+
+	if n.IndexScan != nil {
+		applyPlanObject(d, n.IndexScan.Object)
+		d.IsLookup = parseBoolAttr(n.IndexScan.Lookup)
+		d.Ordered = parseBoolAttr(n.IndexScan.Ordered)
+		d.ScanDirection = strings.TrimSpace(n.IndexScan.ScanDirection)
+		d.SeekPredicates = formatSeekPredicates(n.IndexScan.SeekPredicates)
+		if n.IndexScan.Predicate != nil {
+			d.Predicate = strings.TrimSpace(n.IndexScan.Predicate.ScalarOperator.ScalarString)
+		}
+	}
+	if n.TableScan != nil {
+		applyPlanObject(d, n.TableScan.Object)
+		d.Ordered = parseBoolAttr(n.TableScan.Ordered)
+		if n.TableScan.Predicate != nil {
+			d.Predicate = strings.TrimSpace(n.TableScan.Predicate.ScalarOperator.ScalarString)
+		}
+	}
+	if n.Update != nil {
+		for _, obj := range n.Update.Object {
+			applyPlanObject(d, obj)
+		}
+		if n.Update.Predicate != nil && d.Predicate == "" {
+			d.Predicate = strings.TrimSpace(n.Update.Predicate.ScalarOperator.ScalarString)
+		}
+	}
+	if n.Insert != nil {
+		for _, obj := range n.Insert.Object {
+			applyPlanObject(d, obj)
+		}
+	}
+	if n.Delete != nil {
+		for _, obj := range n.Delete.Object {
+			applyPlanObject(d, obj)
+		}
+		if n.Delete.Predicate != nil && d.Predicate == "" {
+			d.Predicate = strings.TrimSpace(n.Delete.Predicate.ScalarOperator.ScalarString)
+		}
+	}
+	if n.TableValuedFunction != nil {
+		applyPlanObject(d, n.TableValuedFunction.Object)
+		if n.TableValuedFunction.Predicate != nil && d.Predicate == "" {
+			d.Predicate = strings.TrimSpace(n.TableValuedFunction.Predicate.ScalarOperator.ScalarString)
+		}
+	}
+	if n.Filter != nil && n.Filter.Predicate != nil {
+		d.Predicate = strings.TrimSpace(n.Filter.Predicate.ScalarOperator.ScalarString)
+	}
+	if n.Assert != nil && n.Assert.Predicate != nil && d.Predicate == "" {
+		d.Predicate = strings.TrimSpace(n.Assert.Predicate.ScalarOperator.ScalarString)
+	}
+	if n.Sort != nil {
+		d.DistinctSort = parseBoolAttr(n.Sort.Distinct)
+		d.OrderBy = formatOrderBy(n.Sort.OrderBy)
+	}
+	if n.TopSort != nil {
+		d.DistinctSort = parseBoolAttr(n.TopSort.Distinct)
+		d.OrderBy = formatOrderBy(n.TopSort.OrderBy)
+		if rows := strings.TrimSpace(n.TopSort.Rows); rows != "" {
+			d.TopExpression = "TOP (" + rows + ")"
+		}
+	}
+	if n.Top != nil && n.Top.TopExpression != nil {
+		expr := strings.TrimSpace(n.Top.TopExpression.ScalarOperator.ScalarString)
+		if expr != "" {
+			suffix := ""
+			if parseBoolAttr(n.Top.IsPercent) {
+				suffix += " PERCENT"
+			}
+			if parseBoolAttr(n.Top.WithTies) {
+				suffix += " WITH TIES"
+			}
+			d.TopExpression = "TOP " + expr + suffix
+		}
+	}
+	if n.StreamAggregate != nil {
+		d.GroupBy = formatColumnRefs(n.StreamAggregate.GroupBy)
+	}
+	if n.Aggregate != nil && len(d.GroupBy) == 0 {
+		d.GroupBy = formatColumnRefs(n.Aggregate.GroupBy)
+	}
+	if n.Segment != nil && len(d.GroupBy) == 0 {
+		d.GroupBy = formatColumnRefs(n.Segment.GroupBy)
+	}
+	if n.Hash != nil {
+		var hk []string
+		if build := formatColumnRefs(n.Hash.HashKeysBuild); len(build) > 0 {
+			hk = append(hk, build...)
+		}
+		if probe := formatColumnRefs(n.Hash.HashKeysProbe); len(probe) > 0 {
+			hk = append(hk, probe...)
+		}
+		d.HashKeys = hk
+		if n.Hash.ProbeResidual != nil && d.Predicate == "" {
+			d.Predicate = strings.TrimSpace(n.Hash.ProbeResidual.ScalarOperator.ScalarString)
+		}
+	}
+	if n.NestedLoops != nil {
+		d.OuterReferences = formatColumnRefs(n.NestedLoops.OuterReferences)
+		if n.NestedLoops.Predicate != nil && d.Predicate == "" {
+			d.Predicate = strings.TrimSpace(n.NestedLoops.Predicate.ScalarOperator.ScalarString)
+		}
+	}
+	if n.Merge != nil {
+		var keys []string
+		keys = append(keys, formatColumnRefs(n.Merge.OuterSideJoinColumns)...)
+		keys = append(keys, formatColumnRefs(n.Merge.InnerSideJoinColumns)...)
+		d.HashKeys = keys
+		if n.Merge.Residual != nil && d.Predicate == "" {
+			d.Predicate = strings.TrimSpace(n.Merge.Residual.ScalarOperator.ScalarString)
+		}
+	}
+	if n.RemoteScan != nil {
+		d.RemoteObject = strings.TrimSpace(n.RemoteScan.RemoteObject)
+	}
+	if n.Warnings != nil {
+		if parseBoolAttr(n.Warnings.NoJoinPredicate) {
+			d.Warnings = append(d.Warnings, "No Join Predicate")
+		}
+		if cols := formatColumnRefs(n.Warnings.ColumnsWithNoStatistics); len(cols) > 0 {
+			d.Warnings = append(d.Warnings, "Columns With No Statistics: "+strings.Join(cols, ", "))
+		}
+		if len(n.Warnings.SpillToTempDb) > 0 || len(n.Warnings.SortSpillDetails) > 0 || len(n.Warnings.HashSpillDetails) > 0 {
+			d.Warnings = append(d.Warnings, "Spill to TempDB")
+		}
+		if len(n.Warnings.UnmatchedIndexes) > 0 {
+			d.Warnings = append(d.Warnings, "Unmatched Indexes")
+		}
+	}
+
+	return d
+}
+
 func relOpToProtoNode(n RelOp) *dbmv1.PlanNode {
 	baseNode := &dbmv1.PlanNode{
 		Name:          n.PhysicalOp,
@@ -517,7 +913,8 @@ func relOpToProtoNode(n RelOp) *dbmv1.PlanNode {
 			EstimatedCost: n.EstimatedCost,
 			Parallel:      n.Parallel,
 		},
-		Nodes: make([]*dbmv1.PlanNode, 0),
+		Details: buildPlanNodeDetails(n),
+		Nodes:   make([]*dbmv1.PlanNode, 0),
 	}
 
 	for _, c := range n.GetAllChildren() {

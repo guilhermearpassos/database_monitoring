@@ -23,6 +23,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	mssql "github.com/microsoft/go-mssqldb"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -112,8 +113,18 @@ func encodeValidPlanHandle(raw []byte) string {
 
 const (
 	monitoringSessionPrefix = "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET DEADLOCK_PRIORITY LOW; SET LOCK_TIMEOUT 2000; "
+	tracedSessionPrefix     = monitoringSessionPrefix + "SET CONTEXT_INFO ?; "
 	maxPlansPerFetch        = 50
 )
+
+// withTraceContext prepends the monitoring session settings and SET CONTEXT_INFO ?
+// with the packed OpenTelemetry span context bound as the first positional parameter.
+func withTraceContext(ctx context.Context, queryBody string, args ...any) (string, []any) {
+	fullArgs := make([]any, 0, len(args)+1)
+	fullArgs = append(fullArgs, PackTraceContext(ctx))
+	fullArgs = append(fullArgs, args...)
+	return tracedSessionPrefix + queryBody, fullArgs
+}
 
 func isInvalidPlanHandleErr(err error) bool {
 	if err == nil {
@@ -149,45 +160,57 @@ func PackTraceContext(ctx context.Context) []byte {
 func (s SqlServerSnapshotter) TakeSnapshot(ctx context.Context, databases []string) (*common_domain.DataBaseSnapshot, error) {
 	ctx, span := s.tracer.Start(ctx, "TakeSnapshot")
 	defer span.End()
-	traceContext := PackTraceContext(ctx)
 	db := s.db
 	var dbInfo map[string]common_domain.DataBaseMetadata
 	var err error
-	if s.waitResolver != nil {
-		dbInfo, err = s.waitResolver.GetDatabaseMetadataMap(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("queryDatabases: %w", err)
-		}
-	} else {
-		qDBName := monitoringSessionPrefix + `SET CONTEXT_INFO ?;select database_id, name from sys.databases OPTION (MAXDOP 1)`
-		rowsDB, qErr := db.QueryContext(ctx, qDBName, traceContext)
-		if qErr != nil {
-			return nil, fmt.Errorf("queryDatabases: %w", qErr)
-		}
-		dbInfo = make(map[string]common_domain.DataBaseMetadata)
-		defer func(rowsDB *sql.Rows) {
+	{
+		dbMetaCtx, dbMetaSpan := s.tracer.Start(ctx, "getDatabaseMetadata")
+		if s.waitResolver != nil {
+			dbInfo, err = s.waitResolver.GetDatabaseMetadataMap(dbMetaCtx)
+			if err != nil {
+				dbMetaSpan.RecordError(err)
+				dbMetaSpan.End()
+				return nil, fmt.Errorf("queryDatabases: %w", err)
+			}
+		} else {
+			qDBName, qDBArgs := withTraceContext(dbMetaCtx, `select database_id, name from sys.databases OPTION (MAXDOP 1)`)
+			rowsDB, qErr := db.QueryContext(dbMetaCtx, qDBName, qDBArgs...)
+			if qErr != nil {
+				dbMetaSpan.RecordError(qErr)
+				dbMetaSpan.End()
+				return nil, fmt.Errorf("queryDatabases: %w", qErr)
+			}
+			dbInfo = make(map[string]common_domain.DataBaseMetadata)
+			for rowsDB.Next() {
+				var dbID string
+				var name string
+				if err = rowsDB.Scan(&dbID, &name); err != nil {
+					_ = rowsDB.Close()
+					dbMetaSpan.RecordError(err)
+					dbMetaSpan.End()
+					return nil, fmt.Errorf("queryDatabases scan: %w", err)
+				}
+				dbInfo[dbID] = common_domain.DataBaseMetadata{
+					DatabaseID:   dbID,
+					DatabaseName: name,
+				}
+			}
+			rowsErr := rowsDB.Err()
 			_ = rowsDB.Close()
-		}(rowsDB)
-		for rowsDB.Next() {
-			var dbID string
-			var name string
-			if err = rowsDB.Scan(&dbID, &name); err != nil {
-				return nil, fmt.Errorf("queryDatabases scan: %w", err)
-			}
-			dbInfo[dbID] = common_domain.DataBaseMetadata{
-				DatabaseID:   dbID,
-				DatabaseName: name,
+			if rowsErr != nil {
+				dbMetaSpan.RecordError(rowsErr)
+				dbMetaSpan.End()
+				return nil, fmt.Errorf("queryDatabases orwsErr: %w", rowsErr)
 			}
 		}
-		if err = rowsDB.Err(); err != nil {
-			return nil, fmt.Errorf("queryDatabases orwsErr: %w", err)
-		}
-		_ = rowsDB.Close()
+		dbMetaSpan.SetAttributes(attribute.Int("database_count", len(dbInfo)))
+		dbMetaSpan.End()
 	}
 	snapID := uuid.NewString()
 	snapTime := time.Now().In(time.UTC)
-	query := monitoringSessionPrefix + `
-SET CONTEXT_INFO ?;SELECT s.session_id,
+	activeCtx, activeSpan := s.tracer.Start(ctx, "queryActiveSessions")
+	query, queryArgs := withTraceContext(activeCtx, `
+SELECT s.session_id,
        s.login_time,
        s.host_name,
        s.program_name,
@@ -221,14 +244,13 @@ left JOIN sys.dm_exec_connections AS c on p.connection_id = c.connection_id
          CROSS APPLY sys.dm_exec_sql_text(sql_handle)
 	 where text is not null
 OPTION (MAXDOP 1)
-`
-	rows, err := db.QueryxContext(ctx, query, traceContext)
+`)
+	rows, err := db.QueryxContext(activeCtx, query, queryArgs...)
 	if err != nil {
+		activeSpan.RecordError(err)
+		activeSpan.End()
 		return nil, err
 	}
-	defer func(rows *sqlx.Rows) {
-		_ = rows.Close()
-	}(rows)
 	querySamplesByDB := make(map[string][]*common_domain.QuerySample)
 	blockingMap := make(map[int][]string)
 	for rows.Next() {
@@ -304,6 +326,9 @@ OPTION (MAXDOP 1)
 			&sesContext,
 		)
 		if err != nil {
+			_ = rows.Close()
+			activeSpan.RecordError(err)
+			activeSpan.End()
 			return nil, err
 		}
 		if len(databases) > 0 && !slices.Contains(databases, dbInfo[strconv.Itoa(databaseId)].DatabaseName) {
@@ -377,7 +402,10 @@ OPTION (MAXDOP 1)
 
 	}
 	err = rows.Err()
+	_ = rows.Close()
 	if err != nil {
+		activeSpan.RecordError(err)
+		activeSpan.End()
 		return nil, err
 	}
 	querySamples := make([]*common_domain.QuerySample, 0)
@@ -395,6 +423,8 @@ OPTION (MAXDOP 1)
 		}
 		querySamples = append(querySamples, qs2...)
 	}
+	activeSpan.SetAttributes(attribute.Int("active_samples", len(querySamples)))
+	activeSpan.End()
 	missingBlockingSessionIds := make([]int, 0, len(blockingMap))
 	for i := range blockingMap {
 		missingBlockingSessionIds = append(missingBlockingSessionIds, i)
@@ -419,8 +449,14 @@ OPTION (MAXDOP 1)
 	}
 	querySamples = append(querySamples, sleepingSamples...)
 	if s.lockMetrics != nil {
-		s.lockMetrics.RecordSnapshot(ctx, s.Server.Host, querySamples, s.waitResolver)
+		lmCtx, lmSpan := s.tracer.Start(ctx, "recordLockMetrics")
+		s.lockMetrics.RecordSnapshot(lmCtx, s.Server.Host, querySamples, s.waitResolver)
+		lmSpan.End()
 	}
+	span.SetAttributes(
+		attribute.Int("samples_count", len(querySamples)),
+		attribute.Int("sleeping_blockers_count", len(sleepingSamples)),
+	)
 	return &common_domain.DataBaseSnapshot{
 		Samples: querySamples,
 		SnapInfo: common_domain.SnapInfo{
@@ -434,6 +470,9 @@ func (s SqlServerSnapshotter) getSleepingBlockingSessions(ctx context.Context, i
 	if len(ids) == 0 {
 		return []*common_domain.QuerySample{}, nil
 	}
+	ctx, span := s.tracer.Start(ctx, "getSleepingBlockingSessions")
+	defer span.End()
+	span.SetAttributes(attribute.Int("session_ids_count", len(ids)))
 	placeholders := make([]string, len(ids))
 	args := make([]interface{}, len(ids))
 	for i, id := range ids {
@@ -441,7 +480,7 @@ func (s SqlServerSnapshotter) getSleepingBlockingSessions(ctx context.Context, i
 		args[i] = id
 	}
 
-	query := fmt.Sprintf(monitoringSessionPrefix+`
+	query, queryArgs := withTraceContext(ctx, fmt.Sprintf(`
 SELECT s.session_id,
        s.login_time,
        s.host_name,
@@ -484,9 +523,9 @@ WHERE s.status = 'sleeping'
   AND c.most_recent_sql_handle IS NOT NULL
   AND t.text IS NOT NULL
     AND s.session_id IN (%s)
-OPTION (MAXDOP 1)`, strings.Join(placeholders, ","))
+OPTION (MAXDOP 1)`, strings.Join(placeholders, ",")), args...)
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("error querying sleeping sessions: %w", err)
 	}
@@ -668,20 +707,27 @@ func (s SqlServerSnapshotter) FetchExecutionPlans(ctx context.Context, handles [
 	if len(rawHandles) == 0 {
 		return &collector.ExecPlanChunk{Server: s.Server}, nil
 	}
+	span.SetAttributes(
+		attribute.Int("requested_handles", len(handles)),
+		attribute.Int("valid_handles", len(rawHandles)),
+	)
 
 	ret, err3 := s.batchFetchPlanHandles(ctx, s.db, rawHandles, s.Server)
 	if err3 != nil {
 		span.RecordError(err3)
+		fbCtx, fbSpan := s.tracer.Start(ctx, "fallbackFetchPlanHandles")
 		ret = make(map[string]*common_domain.ExecutionPlan)
 		// Fallback to 1-by-1 strategy if OPENJSON is unavailable (e.g. compat level < 130) or a single invalid handle broke the batch.
-		query := monitoringSessionPrefix + "select query_plan from sys.dm_exec_text_query_plan(?, 0, -1) OPTION (MAXDOP 1)"
 		for _, h := range validHandles {
-			row := s.db.QueryRowContext(ctx, query, h.raw)
+			query, queryArgs := withTraceContext(fbCtx, "select query_plan from sys.dm_exec_text_query_plan(?, 0, -1) OPTION (MAXDOP 1)", h.raw)
+			row := s.db.QueryRowContext(fbCtx, query, queryArgs...)
 			if err := row.Err(); err != nil {
 				if isInvalidPlanHandleErr(err) {
-					span.RecordError(err)
+					fbSpan.RecordError(err)
 					continue
 				}
+				fbSpan.RecordError(err)
+				fbSpan.End()
 				return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, fmt.Errorf("fetch plan handle - %w", err)
 			}
 			var queryPlan *string
@@ -690,9 +736,11 @@ func (s SqlServerSnapshotter) FetchExecutionPlans(ctx context.Context, handles [
 					continue
 				}
 				if isInvalidPlanHandleErr(err) {
-					span.RecordError(err)
+					fbSpan.RecordError(err)
 					continue
 				}
+				fbSpan.RecordError(err)
+				fbSpan.End()
 				return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, fmt.Errorf("fetch plan handle scan - %w", err)
 			}
 			if queryPlan == nil {
@@ -704,23 +752,31 @@ func (s SqlServerSnapshotter) FetchExecutionPlans(ctx context.Context, handles [
 				Server:     s.Server,
 			}
 		}
+		fbSpan.SetAttributes(attribute.Int("fetched_plans", len(ret)))
+		fbSpan.End()
 	}
+	span.SetAttributes(attribute.Int("fetched_plans", len(ret)))
 	return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, nil
 }
 
 func (s SqlServerSnapshotter) batchFetchPlanHandles(ctx context.Context, db *sqlx.DB, rawHandles [][]byte, server common_domain.ServerMeta) (map[string]*common_domain.ExecutionPlan, error) {
+	ctx, span := s.tracer.Start(ctx, "batchFetchPlanHandles")
+	defer span.End()
+	span.SetAttributes(attribute.Int("handles_count", len(rawHandles)))
 	handlesJSON, err := encodePlanHandlesJSON(rawHandles)
 	if err != nil {
 		return nil, fmt.Errorf("encode handles json: %w", err)
 	}
-	query := monitoringSessionPrefix + `
+	// Bind as nvarchar(max) so go-mssqldb does not emit a distinct nvarchar(N)
+	// parameter length per batch size and pollute the SQL Server plan cache.
+	query, queryArgs := withTraceContext(ctx, `
 select h.handle, p.query_plan
 from OPENJSON(?) j
 cross apply (select CONVERT(varbinary(64), j.[value], 1) as handle) h
 cross apply sys.dm_exec_text_query_plan(h.handle, 0, -1) p
 OPTION (MAXDOP 1)
-`
-	rows, err2 := db.QueryContext(ctx, query, handlesJSON)
+`, mssql.NVarCharMax(handlesJSON))
+	rows, err2 := db.QueryContext(ctx, query, queryArgs...)
 	if err2 != nil {
 		return nil, fmt.Errorf("fetch plans: %w", err2)
 	}
@@ -799,151 +855,139 @@ func computeQueryMetricDelta(prev, curr map[string]int64) (map[string]int64, boo
 	return out, true
 }
 
+type rawQueryMetricRow struct {
+	queryHash         string
+	dbID              int
+	text              string
+	lastExecutionTime time.Time
+	lastElapsedTime   int64
+	counters          map[string]int64
+}
+
+type aggregatedQueryMetric struct {
+	queryHash         string
+	dbID              int
+	text              string
+	lastExecutionTime time.Time
+	lastElapsedTime   int64
+	counters          map[string]int64
+}
+
+// aggregateQueryMetricRows merges per-plan dm_exec_query_stats rows that share
+// the same (query_hash, dbid) key so SQL Server does not need binary offset packing
+// or a Hash Aggregate memory grant.
+func aggregateQueryMetricRows(rows []rawQueryMetricRow) []*aggregatedQueryMetric {
+	byKey := make(map[string]*aggregatedQueryMetric, len(rows))
+	ordered := make([]*aggregatedQueryMetric, 0, len(rows))
+	for _, r := range rows {
+		key := fmt.Sprintf("%s:%d", r.queryHash, r.dbID)
+		agg, exists := byKey[key]
+		if !exists {
+			countersCopy := make(map[string]int64, len(r.counters))
+			for k, v := range r.counters {
+				countersCopy[k] = v
+			}
+			agg = &aggregatedQueryMetric{
+				queryHash:         r.queryHash,
+				dbID:              r.dbID,
+				text:              r.text,
+				lastExecutionTime: r.lastExecutionTime,
+				lastElapsedTime:   r.lastElapsedTime,
+				counters:          countersCopy,
+			}
+			byKey[key] = agg
+			ordered = append(ordered, agg)
+			continue
+		}
+		for k, v := range r.counters {
+			agg.counters[k] += v
+		}
+		if r.lastExecutionTime.After(agg.lastExecutionTime) {
+			agg.lastExecutionTime = r.lastExecutionTime
+			if r.text != "" {
+				agg.text = r.text
+			}
+		}
+		if r.lastElapsedTime > agg.lastElapsedTime {
+			agg.lastElapsedTime = r.lastElapsedTime
+		}
+	}
+	return ordered
+}
+
+func (s SqlServerSnapshotter) resolveQueryMetricDBName(ctx context.Context, dbID int) string {
+	// dbID 0 = unknown/unset plan attribute; 32767 = hidden mssqlsystemresource DB (absent from sys.databases).
+	if dbID <= 0 || dbID == 32767 || s.waitResolver == nil {
+		return ""
+	}
+	return s.waitResolver.resolveDBName(ctx, dbID)
+}
+
 func (s SqlServerSnapshotter) CollectQueryMetrics(ctx context.Context, databases []string) ([]*common_domain.QueryMetric, error) {
 	ctx, span := s.tracer.Start(ctx, "CollectQueryMetrics")
 	defer span.End()
 
 	collectionTime := time.Now().UTC()
-	query := monitoringSessionPrefix + `
-with qstats as (
-    select query_hash,
-           plan_handle,
-           last_execution_time,
-           last_elapsed_time,
-           CONVERT(varbinary(72),
-               CONVERT(binary(64), plan_handle) +
-               CONVERT(binary(4), statement_start_offset) +
-               CONVERT(binary(4), statement_end_offset)
-           ) as plan_handle_and_offsets,
-           (select value from sys.dm_exec_plan_attributes(plan_handle) where attribute = 'dbid') as dbid,
-           execution_count,
-           total_worker_time,
-           total_physical_reads,
-           total_logical_writes,
-           total_logical_reads,
-           total_clr_time,
-           total_elapsed_time,
-           total_rows,
-           total_dop,
-           total_grant_kb,
-           total_used_grant_kb,
-           total_ideal_grant_kb,
-           total_reserved_threads,
-           total_used_threads,
-           total_columnstore_segment_reads,
-           total_columnstore_segment_skips,
-           total_spills
-    from sys.dm_exec_query_stats
-    where last_execution_time > dateadd(second, -120, getdate())
-),
-qstats_aggr as (
-    select query_hash,
-           isnull(cast(s.dbid as int), 0)       as dbid,
-           isnull(d.name, '')                   as db_name,
-           max(plan_handle_and_offsets)         as plan_handle_and_offsets,
-           max(last_execution_time)             as last_execution_time,
-           max(last_elapsed_time)               as last_elapsed_time,
-           sum(execution_count)                 as execution_count,
-           sum(total_worker_time)               as total_worker_time,
-           sum(total_physical_reads)            as total_physical_reads,
-           sum(total_logical_writes)            as total_logical_writes,
-           sum(total_logical_reads)             as total_logical_reads,
-           sum(total_clr_time)                  as total_clr_time,
-           sum(total_elapsed_time)              as total_elapsed_time,
-           sum(total_rows)                      as total_rows,
-           sum(total_dop)                       as total_dop,
-           sum(total_grant_kb)                  as total_grant_kb,
-           sum(total_used_grant_kb)             as total_used_grant_kb,
-           sum(total_ideal_grant_kb)            as total_ideal_grant_kb,
-           sum(total_reserved_threads)          as total_reserved_threads,
-           sum(total_used_threads)              as total_used_threads,
-           sum(total_columnstore_segment_reads) as total_columnstore_segment_reads,
-           sum(total_columnstore_segment_skips) as total_columnstore_segment_skips,
-           sum(total_spills)                    as total_spills
-    from qstats s
-             left join sys.databases d on s.dbid = d.database_id
-    group by query_hash, isnull(cast(s.dbid as int), 0), isnull(d.name, '')
-),
-qstats_aggr_split as (
-    select convert(varbinary(64), substring(plan_handle_and_offsets, 1, 64))  as plan_handle,
-           convert(int, convert(varbinary(4), substring(plan_handle_and_offsets, 65, 4))) as statement_start_offset,
-           convert(int, convert(varbinary(4), substring(plan_handle_and_offsets, 69, 4))) as statement_end_offset,
-           query_hash,
-           dbid,
-           db_name,
-           last_execution_time,
-           last_elapsed_time,
-           execution_count,
-           total_worker_time,
-           total_physical_reads,
-           total_logical_writes,
-           total_logical_reads,
-           total_clr_time,
-           total_elapsed_time,
-           total_rows,
-           total_dop,
-           total_grant_kb,
-           total_used_grant_kb,
-           total_ideal_grant_kb,
-           total_reserved_threads,
-           total_used_threads,
-           total_columnstore_segment_reads,
-           total_columnstore_segment_skips,
-           total_spills
-    from qstats_aggr
-)
-select qas.query_hash,
-       qas.dbid,
-       qas.db_name,
-       qas.last_execution_time,
-       qas.last_elapsed_time,
-       qas.execution_count,
-       qas.total_worker_time,
-       qas.total_physical_reads,
-       qas.total_logical_writes,
-       qas.total_logical_reads,
-       qas.total_clr_time,
-       qas.total_elapsed_time,
-       qas.total_rows,
-       qas.total_dop,
-       qas.total_grant_kb,
-       qas.total_used_grant_kb,
-       qas.total_ideal_grant_kb,
-       qas.total_reserved_threads,
-       qas.total_used_threads,
-       qas.total_columnstore_segment_reads,
-       qas.total_columnstore_segment_skips,
-       qas.total_spills,
+	qCtx, qSpan := s.tracer.Start(ctx, "queryDMVStats")
+	// Stream active dm_exec_query_stats rows without SQL GROUP BY, binary offset
+	// packing, or sys.databases join so SQL Server uses a warning-free, zero-memory-grant
+	// streaming plan; aggregate by (query_hash, dbid) and resolve db_name in Go.
+	query, queryArgs := withTraceContext(qCtx, `
+SELECT qs.query_hash,
+       pa.value AS dbid,
+       qs.last_execution_time,
+       qs.last_elapsed_time,
+       qs.execution_count,
+       qs.total_worker_time,
+       qs.total_physical_reads,
+       qs.total_logical_writes,
+       qs.total_logical_reads,
+       qs.total_clr_time,
+       qs.total_elapsed_time,
+       qs.total_rows,
+       qs.total_dop,
+       qs.total_grant_kb,
+       qs.total_used_grant_kb,
+       qs.total_ideal_grant_kb,
+       qs.total_reserved_threads,
+       qs.total_used_threads,
+       qs.total_columnstore_segment_reads,
+       qs.total_columnstore_segment_skips,
+       qs.total_spills,
        CASE
-           WHEN qas.statement_start_offset >= 0 AND DATALENGTH(st.text) > 0 THEN
+           WHEN qs.statement_start_offset >= 0 AND DATALENGTH(st.text) > 0 THEN
                SUBSTRING(
                    st.text,
-                   (qas.statement_start_offset / 2) + 1,
-                   ((CASE qas.statement_end_offset
+                   (qs.statement_start_offset / 2) + 1,
+                   ((CASE qs.statement_end_offset
                        WHEN -1 THEN DATALENGTH(st.text)
-                       ELSE qas.statement_end_offset
-                     END - qas.statement_start_offset) / 2) + 1
+                       ELSE qs.statement_end_offset
+                     END - qs.statement_start_offset) / 2) + 1
                )
            ELSE st.text
-       END as statement_text
-from qstats_aggr_split qas
-         cross apply sys.dm_exec_sql_text(qas.plan_handle) st
-where st.text is not null
+       END AS statement_text
+FROM sys.dm_exec_query_stats qs
+         OUTER APPLY (
+             SELECT value
+             FROM sys.dm_exec_plan_attributes(qs.plan_handle)
+             WHERE attribute = 'dbid'
+         ) pa
+         CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
+WHERE qs.last_execution_time > DATEADD(second, -120, GETDATE())
+  AND st.text IS NOT NULL
 OPTION (MAXDOP 1)
-`
-	rows, err := s.db.QueryContext(ctx, query)
+`)
+	rows, err := s.db.QueryContext(qCtx, query, queryArgs...)
 	if err != nil {
+		qSpan.RecordError(err)
+		qSpan.End()
 		return nil, fmt.Errorf("collecting query metrics: %w", err)
 	}
-	defer func(rows *sql.Rows) {
-		_ = rows.Close()
-	}(rows)
 
-	ret := make([]*common_domain.QueryMetric, 0)
+	rawRows := make([]rawQueryMetricRow, 0)
 	for rows.Next() {
 		var queryHash []byte
-		var dbId int
-		var dbName string
+		var dbId sql.NullInt64
 		var lastExecutionTime time.Time
 		var lastElapsedTime int64
 		var executionCount int64
@@ -968,7 +1012,6 @@ OPTION (MAXDOP 1)
 		err = rows.Scan(
 			&queryHash,
 			&dbId,
-			&dbName,
 			&lastExecutionTime,
 			&lastElapsedTime,
 			&executionCount,
@@ -991,38 +1034,68 @@ OPTION (MAXDOP 1)
 			&text,
 		)
 		if err != nil {
+			_ = rows.Close()
+			qSpan.RecordError(err)
+			qSpan.End()
 			return nil, fmt.Errorf("collecting query metrics - scan: %w", err)
 		}
-		if len(queryHash) == 0 || !text.Valid || strings.TrimSpace(text.String) == "" {
+		trimmedText := strings.TrimSpace(text.String)
+		if len(queryHash) == 0 || !text.Valid || trimmedText == "" {
 			continue
 		}
+
+		parsedDBID := 0
+		if dbId.Valid {
+			parsedDBID = int(dbId.Int64)
+		}
+
+		rawRows = append(rawRows, rawQueryMetricRow{
+			queryHash:         base64.StdEncoding.EncodeToString(queryHash),
+			dbID:              parsedDBID,
+			text:              trimmedText,
+			lastExecutionTime: lastExecutionTime,
+			lastElapsedTime:   lastElapsedTime,
+			counters: map[string]int64{
+				"executionCount":               executionCount,
+				"totalWorkerTime":              totalWorkerTime,
+				"totalPhysicalReads":           totalPhysicalReads,
+				"totalLogicalWrites":           totalLogicalWrites,
+				"totalLogicalReads":            totalLogicalReads,
+				"totalClrTime":                 totalClrTime,
+				"totalElapsedTime":             totalElapsedTime,
+				"totalRows":                    totalRows,
+				"totalDop":                     totalDop,
+				"totalGrantKb":                 totalGrantKb,
+				"totalUsedGrantKb":             totalUsedGrantKb,
+				"totalIdealGrantKb":            totalIdealGrantKb,
+				"totalReservedThreads":         totalReservedThreads,
+				"totalUsedThreads":             totalUsedThreads,
+				"totalColumnstoreSegmentReads": totalColumnstoreSegmentReads,
+				"totalColumnstoreSegmentSkips": totalColumnstoreSegmentSkips,
+				"totalSpills":                  totalSpills,
+			},
+		})
+	}
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		qSpan.RecordError(rowsErr)
+		qSpan.End()
+		return nil, fmt.Errorf("collecting query metrics - rows.Err: %w", rowsErr)
+	}
+	qSpan.SetAttributes(attribute.Int("raw_rows", len(rawRows)))
+	qSpan.End()
+
+	aggCtx, aggSpan := s.tracer.Start(ctx, "aggregateAndComputeDeltas")
+	aggregated := aggregateQueryMetricRows(rawRows)
+	ret := make([]*common_domain.QueryMetric, 0, len(aggregated))
+	for _, agg := range aggregated {
+		dbName := s.resolveQueryMetricDBName(aggCtx, agg.dbID)
 		if len(databases) > 0 && !slices.Contains(databases, dbName) {
 			continue
 		}
 
-		counters := map[string]int64{
-			"executionCount":               executionCount,
-			"totalWorkerTime":              totalWorkerTime,
-			"totalPhysicalReads":           totalPhysicalReads,
-			"totalLogicalWrites":           totalLogicalWrites,
-			"totalLogicalReads":            totalLogicalReads,
-			"totalClrTime":                 totalClrTime,
-			"totalElapsedTime":             totalElapsedTime,
-			"totalRows":                    totalRows,
-			"totalDop":                     totalDop,
-			"totalGrantKb":                 totalGrantKb,
-			"totalUsedGrantKb":             totalUsedGrantKb,
-			"totalIdealGrantKb":            totalIdealGrantKb,
-			"totalReservedThreads":         totalReservedThreads,
-			"totalUsedThreads":             totalUsedThreads,
-			"totalColumnstoreSegmentReads": totalColumnstoreSegmentReads,
-			"totalColumnstoreSegmentSkips": totalColumnstoreSegmentSkips,
-			"totalSpills":                  totalSpills,
-		}
-
-		encodedHash := base64.StdEncoding.EncodeToString(queryHash)
-		counterKey := fmt.Sprintf("%s:%d", encodedHash, dbId)
-
+		counterKey := fmt.Sprintf("%s:%d", agg.queryHash, agg.dbID)
 		var prev map[string]int64
 		if s.metricsMu != nil {
 			s.metricsMu.Lock()
@@ -1030,34 +1103,36 @@ OPTION (MAXDOP 1)
 				prev = state.counters
 			}
 			s.lastQueryCounters[counterKey] = queryCounterState{
-				counters: counters,
+				counters: agg.counters,
 				lastSeen: collectionTime,
 			}
 			s.metricsMu.Unlock()
 		}
 
-		digestedCounters, emit := computeQueryMetricDelta(prev, counters)
+		digestedCounters, emit := computeQueryMetricDelta(prev, agg.counters)
 		if !emit {
 			continue
 		}
 
 		ret = append(ret, &common_domain.QueryMetric{
-			QueryHash: encodedHash,
-			Text:      strings.TrimSpace(text.String),
+			QueryHash: agg.queryHash,
+			Text:      agg.text,
 			Database: common_domain.DataBaseMetadata{
-				DatabaseID:   strconv.Itoa(dbId),
+				DatabaseID:   strconv.Itoa(agg.dbID),
 				DatabaseName: dbName,
 			},
-			LastExecutionTime: lastExecutionTime,
-			LastElapsedTime:   time.Duration(lastElapsedTime) * time.Microsecond,
+			LastExecutionTime: agg.lastExecutionTime,
+			LastElapsedTime:   time.Duration(agg.lastElapsedTime) * time.Microsecond,
 			Counters:          digestedCounters,
 			CollectionTime:    collectionTime,
 		})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("collecting query metrics - rows.Err: %w", err)
-	}
 	s.pruneStaleQueryCounters(collectionTime, 15*time.Minute)
+	aggSpan.SetAttributes(
+		attribute.Int("aggregated_rows", len(aggregated)),
+		attribute.Int("emitted_metrics", len(ret)),
+	)
+	aggSpan.End()
 	return ret, nil
 }
 
@@ -1128,18 +1203,26 @@ func (s SqlServerSnapshotter) CollectDeadlocks(ctx context.Context, databases []
 
 	latestTime := curTime
 	reports := make([]*common_domain.DeadlockReport, 0, len(rawRows))
-	for _, rr := range rawRows {
-		if rr.occurredAt.After(latestTime) {
-			latestTime = rr.occurredAt
+	if len(rawRows) > 0 {
+		parseCtx, parseSpan := s.tracer.Start(ctx, "parseDeadlockReports")
+		for _, rr := range rawRows {
+			if rr.occurredAt.After(latestTime) {
+				latestTime = rr.occurredAt
+			}
+			report := buildDeadlockReport(parseCtx, s.Server, rr.occurredAt, rr.xmlReport)
+			if report == nil {
+				continue
+			}
+			if len(databases) > 0 && !deadlockMatchesDatabases(report.Databases, databases) {
+				continue
+			}
+			reports = append(reports, report)
 		}
-		report := buildDeadlockReport(ctx, s.Server, rr.occurredAt, rr.xmlReport)
-		if report == nil {
-			continue
-		}
-		if len(databases) > 0 && !deadlockMatchesDatabases(report.Databases, databases) {
-			continue
-		}
-		reports = append(reports, report)
+		parseSpan.SetAttributes(
+			attribute.Int("raw_count", len(rawRows)),
+			attribute.Int("report_count", len(reports)),
+		)
+		parseSpan.End()
 	}
 
 	if s.deadlocksMu != nil && s.deadlockCursor != nil {
@@ -1160,28 +1243,42 @@ func (s SqlServerSnapshotter) CollectDeadlocks(ctx context.Context, databases []
 	return reports, nil
 }
 
+func advanceDeadlockCursor(curFile string, curOffset int64, candFile string, candOffset int64) (string, int64) {
+	if candFile == "" {
+		return curFile, curOffset
+	}
+	if curFile == "" || candFile > curFile || (candFile == curFile && candOffset > curOffset) {
+		return candFile, candOffset
+	}
+	return curFile, curOffset
+}
+
 func (s SqlServerSnapshotter) queryDeadlocksFromFileTarget(
 	ctx context.Context,
 	initialFile string,
 	initialOffset int64,
 	since time.Time,
 ) ([]rawDeadlockRow, string, int64, error) {
-	fileArg := sql.NullString{String: initialFile, Valid: initialFile != ""}
+	ctx, span := s.tracer.Start(ctx, "queryDeadlocksFromFileTarget")
+	defer span.End()
 	offsetArg := sql.NullInt64{Int64: initialOffset, Valid: initialFile != ""}
 
-	query := monitoringSessionPrefix + `
+	// Omit ORDER BY so SQL Server streams rows from fn_xe_file_target_read_file
+	// without materializing NVARCHAR(MAX) event_data into a TempDB Sort worktable,
+	// bind initialFile as nvarchar(max) to avoid per-length plan cache entries,
+	// and compare timestamp_utc directly (datetimeoffset(7)) without per-row CAST.
+	query, queryArgs := withTraceContext(ctx, `
 SELECT
     CAST(timestamp_utc AS datetime2(7)) AS occurred_at,
     file_name,
     file_offset,
     event_data AS deadlock_xml
-FROM sys.fn_xe_file_target_read_file(N'system_health*.xel', NULL, ?, ?)
+FROM sys.fn_xe_file_target_read_file(N'system_health*.xel', NULL, NULLIF(?, N''), ?)
 WHERE object_name = 'xml_deadlock_report'
-  AND CAST(timestamp_utc AS datetime2(7)) >= ?
-ORDER BY timestamp_utc ASC
+  AND timestamp_utc >= ?
 OPTION (MAXDOP 1)
-`
-	rows, err := s.db.QueryContext(ctx, query, fileArg, offsetArg, since.UTC())
+`, mssql.NVarCharMax(initialFile), offsetArg, since.UTC())
+	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, "", 0, err
 	}
@@ -1200,30 +1297,53 @@ OPTION (MAXDOP 1)
 		if err := rows.Scan(&occurredAt, &fileName, &fileOffset, &xmlText); err != nil {
 			return nil, "", 0, fmt.Errorf("scan deadlock file target row: %w", err)
 		}
+		var rowFile string
+		var rowOffset int64
 		if fileName.Valid && fileName.String != "" {
-			lastFile = fileName.String
+			rowFile = fileName.String
 			if fileOffset.Valid {
-				lastOffset = fileOffset.Int64
+				rowOffset = fileOffset.Int64
 			}
+			lastFile, lastOffset = advanceDeadlockCursor(lastFile, lastOffset, rowFile, rowOffset)
 		}
 		if !xmlText.Valid || strings.TrimSpace(xmlText.String) == "" {
 			continue
 		}
 		out = append(out, rawDeadlockRow{
 			occurredAt: occurredAt.UTC(),
-			fileName:   lastFile,
-			fileOffset: lastOffset,
+			fileName:   rowFile,
+			fileOffset: rowOffset,
 			xmlReport:  xmlText.String,
 		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, "", 0, fmt.Errorf("deadlock file target rows.Err: %w", err)
 	}
+	slices.SortFunc(out, func(a, b rawDeadlockRow) int {
+		if a.occurredAt.Before(b.occurredAt) {
+			return -1
+		}
+		if a.occurredAt.After(b.occurredAt) {
+			return 1
+		}
+		if a.fileName != b.fileName {
+			return strings.Compare(a.fileName, b.fileName)
+		}
+		if a.fileOffset < b.fileOffset {
+			return -1
+		}
+		if a.fileOffset > b.fileOffset {
+			return 1
+		}
+		return 0
+	})
 	return out, lastFile, lastOffset, nil
 }
 
 func (s SqlServerSnapshotter) queryDeadlocksFromRingBuffer(ctx context.Context, since time.Time) ([]rawDeadlockRow, error) {
-	query := monitoringSessionPrefix + `
+	ctx, span := s.tracer.Start(ctx, "queryDeadlocksFromRingBuffer")
+	defer span.End()
+	query, queryArgs := withTraceContext(ctx, `
 WITH xe AS (
     SELECT CAST(xet.target_data AS xml) AS target_data
     FROM sys.dm_xe_sessions AS xs
@@ -1243,8 +1363,8 @@ CROSS APPLY xe.target_data.nodes('RingBufferTarget/event[@name="xml_deadlock_rep
 WHERE evt.value('(@timestamp)[1]', 'datetime2(7)') >= ?
 ORDER BY occurred_at ASC
 OPTION (MAXDOP 1)
-`
-	rows, err := s.db.QueryContext(ctx, query, since.UTC())
+`, since.UTC())
+	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, err
 	}

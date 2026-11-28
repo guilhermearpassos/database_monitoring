@@ -190,11 +190,30 @@ const PageOne = () => {
   const [autoRefreshMs, setAutoRefreshMs] = useState<number>(0);
   const [refreshCounter, setRefreshCounter] = useState(0);
 
-  const [servers, setServers] = useState<Array<ComboboxOption<string>>>([]);
-  const [summaries, setSummaries] = useState<SnapshotSummaryItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [serversError, setServersError] = useState<string | null>(null);
+  const startIso = timeRange.from.toISOString();
+  const endIso = timeRange.to.toISOString();
+  const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
+  const summariesRequestKey = selectedServer ? `${selectedServer}\0${startIso}\0${endIso}\0${refreshCounter}` : '';
+
+  const [serversState, setServersState] = useState<{
+    key: string;
+    servers: Array<ComboboxOption<string>>;
+    error: string | null;
+  }>({ key: '', servers: [], error: null });
+  const [summariesState, setSummariesState] = useState<{
+    key: string;
+    data: SnapshotSummaryItem[];
+    error: string | null;
+  }>({ key: '', data: [], error: null });
+
+  const servers = serversState.servers;
+  const serversError = serversState.key === serversRequestKey ? serversState.error : null;
+  const summaries = useMemo(
+    () => (summariesRequestKey && summariesState.key === summariesRequestKey ? summariesState.data : []),
+    [summariesRequestKey, summariesState]
+  );
+  const loading = Boolean(summariesRequestKey) && summariesState.key !== summariesRequestKey;
+  const error = summariesRequestKey && summariesState.key === summariesRequestKey ? summariesState.error : null;
 
   const handleRefresh = useCallback(() => {
     setTimeRange((prev) => resolveTimeRange(prev));
@@ -227,10 +246,9 @@ const PageOne = () => {
   // Load servers
   useEffect(() => {
     let cancelled = false;
-    setServersError(null);
     const params = new URLSearchParams({
-      start: timeRange.from.toISOString(),
-      end: timeRange.to.toISOString(),
+      start: startIso,
+      end: endIso,
       type: 'databases',
     });
     let sub: { unsubscribe: () => void } | undefined;
@@ -241,25 +259,39 @@ const PageOne = () => {
       sub = response.subscribe({
         next: (result) => {
           if (!cancelled) {
-            setServers((result.data || []).map((s) => ({ label: s.label, value: s.value })));
+            setServersState({
+              key: serversRequestKey,
+              servers: (result.data || []).map((s) => ({ label: s.label, value: s.value })),
+              error: null,
+            });
           }
         },
         error: (err) => {
           if (!cancelled) {
-            setServersError(extractErrorMessage(err, 'Failed to load servers'));
+            setServersState((prev) => ({
+              ...prev,
+              key: serversRequestKey,
+              error: extractErrorMessage(err, 'Failed to load servers'),
+            }));
           }
         },
       });
     } catch (err) {
-      if (!cancelled) {
-        setServersError(extractErrorMessage(err, 'Failed to load servers'));
-      }
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setServersState((prev) => ({
+            ...prev,
+            key: serversRequestKey,
+            error: extractErrorMessage(err, 'Failed to load servers'),
+          }));
+        }
+      });
     }
     return () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [timeRange, refreshCounter]);
+  }, [startIso, endIso, serversRequestKey]);
 
   // Auto-select single server if none chosen
   useEffect(() => {
@@ -270,19 +302,14 @@ const PageOne = () => {
 
   // Load snapshot summaries (used for both chart and table -> single round trip!)
   useEffect(() => {
-    if (!selectedServer) {
-      setSummaries([]);
-      setError(null);
-      setLoading(false);
+    if (!summariesRequestKey) {
       return;
     }
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     const params = new URLSearchParams({
       server: selectedServer,
-      start: timeRange.from.toISOString(),
-      end: timeRange.to.toISOString(),
+      start: startIso,
+      end: endIso,
     });
     let sub: { unsubscribe: () => void } | undefined;
     try {
@@ -292,30 +319,35 @@ const PageOne = () => {
       sub = response.subscribe({
         next: (result) => {
           if (!cancelled) {
-            setSummaries(result.data || []);
-            setLoading(false);
+            setSummariesState({ key: summariesRequestKey, data: result.data || [], error: null });
           }
         },
         error: (err) => {
           if (!cancelled) {
-            setError(extractErrorMessage(err, 'Failed to load snapshots'));
-            setSummaries([]);
-            setLoading(false);
+            setSummariesState({
+              key: summariesRequestKey,
+              data: [],
+              error: extractErrorMessage(err, 'Failed to load snapshots'),
+            });
           }
         },
       });
     } catch (err) {
-      if (!cancelled) {
-        setError(extractErrorMessage(err, 'Failed to load snapshots'));
-        setSummaries([]);
-        setLoading(false);
-      }
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setSummariesState({
+            key: summariesRequestKey,
+            data: [],
+            error: extractErrorMessage(err, 'Failed to load snapshots'),
+          });
+        }
+      });
     }
     return () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [selectedServer, timeRange, refreshCounter]);
+  }, [selectedServer, startIso, endIso, summariesRequestKey]);
 
   const waitEventOptions = useMemo<Array<ComboboxOption<string>>>(() => {
     const set = new Set<string>();

@@ -159,13 +159,36 @@ const PageThree = () => {
   const selectedQueryDb = searchParams.get('queryDb') || '';
 
   const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
-  const [servers, setServers] = useState<Array<ComboboxOption<string>>>([]);
-  const [availableDatabases, setAvailableDatabases] = useState<string[]>([]);
-  const [metrics, setMetrics] = useState<QueryMetricItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [serversError, setServersError] = useState<string | null>(null);
   const [refreshCounter, setRefreshCounter] = useState(0);
+  const startIso = timeRange.from.toISOString();
+  const endIso = timeRange.to.toISOString();
+  const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
+  const metricsRequestKey = selectedServer ? `${selectedServer}\0${startIso}\0${endIso}\0${dbParam}\0${refreshCounter}` : '';
+
+  const [serversState, setServersState] = useState<{
+    key: string;
+    servers: Array<ComboboxOption<string>>;
+    error: string | null;
+  }>({ key: '', servers: [], error: null });
+  const [metricsState, setMetricsState] = useState<{
+    key: string;
+    metrics: QueryMetricItem[];
+    availableDatabases: string[];
+    error: string | null;
+  }>({ key: '', metrics: [], availableDatabases: [], error: null });
+
+  const servers = serversState.servers;
+  const serversError = serversState.key === serversRequestKey ? serversState.error : null;
+  const metrics = useMemo(
+    () => (metricsRequestKey && metricsState.key === metricsRequestKey ? metricsState.metrics : []),
+    [metricsRequestKey, metricsState]
+  );
+  const availableDatabases = useMemo(
+    () => (metricsRequestKey && metricsState.key === metricsRequestKey ? metricsState.availableDatabases : []),
+    [metricsRequestKey, metricsState]
+  );
+  const loading = Boolean(metricsRequestKey) && metricsState.key !== metricsRequestKey;
+  const error = metricsRequestKey && metricsState.key === metricsRequestKey ? metricsState.error : null;
 
   const handleRefresh = useCallback(() => {
     setTimeRange((prev) => resolveTimeRange(prev));
@@ -186,10 +209,9 @@ const PageThree = () => {
 
   useEffect(() => {
     let cancelled = false;
-    setServersError(null);
     const params = new URLSearchParams({
-      start: timeRange.from.toISOString(),
-      end: timeRange.to.toISOString(),
+      start: startIso,
+      end: endIso,
       type: 'databases',
     });
     let sub: { unsubscribe: () => void } | undefined;
@@ -200,25 +222,39 @@ const PageThree = () => {
       sub = response.subscribe({
         next: (result) => {
           if (!cancelled) {
-            setServers((result.data || []).map((s) => ({ label: s.label, value: s.value })));
+            setServersState({
+              key: serversRequestKey,
+              servers: (result.data || []).map((s) => ({ label: s.label, value: s.value })),
+              error: null,
+            });
           }
         },
         error: (err) => {
           if (!cancelled) {
-            setServersError(extractErrorMessage(err, 'Failed to load servers'));
+            setServersState((prev) => ({
+              ...prev,
+              key: serversRequestKey,
+              error: extractErrorMessage(err, 'Failed to load servers'),
+            }));
           }
         },
       });
     } catch (err) {
-      if (!cancelled) {
-        setServersError(extractErrorMessage(err, 'Failed to load servers'));
-      }
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setServersState((prev) => ({
+            ...prev,
+            key: serversRequestKey,
+            error: extractErrorMessage(err, 'Failed to load servers'),
+          }));
+        }
+      });
     }
     return () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [timeRange, refreshCounter]);
+  }, [startIso, endIso, serversRequestKey]);
 
   useEffect(() => {
     if (!selectedServer && servers.length === 1) {
@@ -227,20 +263,14 @@ const PageThree = () => {
   }, [selectedServer, servers, updateParams]);
 
   useEffect(() => {
-    if (!selectedServer) {
-      setMetrics([]);
-      setAvailableDatabases([]);
-      setError(null);
-      setLoading(false);
+    if (!metricsRequestKey) {
       return;
     }
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     const params = new URLSearchParams({
       server: selectedServer,
-      start: timeRange.from.toISOString(),
-      end: timeRange.to.toISOString(),
+      start: startIso,
+      end: endIso,
     });
     if (selectedDatabases.length > 0) {
       params.set('databases', selectedDatabases.join(','));
@@ -253,31 +283,42 @@ const PageThree = () => {
       sub = response.subscribe({
         next: (result) => {
           if (!cancelled) {
-            setMetrics(result.data?.metrics || []);
-            setAvailableDatabases(result.data?.available_databases || []);
-            setLoading(false);
+            setMetricsState({
+              key: metricsRequestKey,
+              metrics: result.data?.metrics || [],
+              availableDatabases: result.data?.available_databases || [],
+              error: null,
+            });
           }
         },
         error: (err) => {
           if (!cancelled) {
-            setError(extractErrorMessage(err, 'Failed to load query metrics'));
-            setMetrics([]);
-            setLoading(false);
+            setMetricsState((prev) => ({
+              ...prev,
+              key: metricsRequestKey,
+              metrics: [],
+              error: extractErrorMessage(err, 'Failed to load query metrics'),
+            }));
           }
         },
       });
     } catch (err) {
-      if (!cancelled) {
-        setError(extractErrorMessage(err, 'Failed to load query metrics'));
-        setMetrics([]);
-        setLoading(false);
-      }
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setMetricsState((prev) => ({
+            ...prev,
+            key: metricsRequestKey,
+            metrics: [],
+            error: extractErrorMessage(err, 'Failed to load query metrics'),
+          }));
+        }
+      });
     }
     return () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [selectedServer, timeRange, selectedDatabases, refreshCounter]);
+  }, [selectedServer, startIso, endIso, selectedDatabases, metricsRequestKey]);
 
   const filteredMetrics = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
