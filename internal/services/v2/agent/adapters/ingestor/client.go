@@ -12,6 +12,9 @@ import (
 	domainingestor "github.com/guilhermearpassos/database-monitoring/internal/services/v2/agent/domain/ingestor"
 	ingestorv2 "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/ingestor/v2"
 	dbmv1 "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/v1"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -28,6 +31,7 @@ import (
 
 type Client struct {
 	client ingestorv2.IngestionServiceClient
+	tracer trace.Tracer
 }
 
 // Ensure this adapter implements the domain interface.
@@ -37,7 +41,10 @@ var _ domainingestor.Client = (*Client)(nil)
 type SendOptions = domainingestor.SendOptions
 
 func New(client ingestorv2.IngestionServiceClient) (*Client, error) {
-	return &Client{client: client}, nil
+	return &Client{
+		client: client,
+		tracer: otel.Tracer("ingestorClient"),
+	}, nil
 }
 
 // SendSnapshot streams the given snapshot to the ingester. It attempts a simple
@@ -47,6 +54,11 @@ func (c *Client) SendSnapshot(ctx context.Context, snap *common_domain.DataBaseS
 	if snap == nil {
 		return nil, fmt.Errorf("nil snapshot")
 	}
+	ctx, span := c.tracer.Start(ctx, "SendSnapshot", trace.WithAttributes(
+		attribute.String("snapshot_id", snap.SnapInfo.ID),
+		attribute.Int("samples_count", len(snap.Samples)),
+	))
+	defer span.End()
 	// default to ~1 MiB if not provided, with a small safety margin
 	if so.MaxUncompressedBytes <= 0 {
 		so.MaxUncompressedBytes = 900 * 1024
@@ -187,20 +199,24 @@ func toProtoServer(s common_domain.ServerMeta) *dbmv1.ServerMetadata {
 	return &dbmv1.ServerMetadata{Host: s.Host, Type: s.Type}
 }
 
-// withAgentMeta attaches simple agent-version metadata to the stream for logs/tracing.
+// withAgentMeta attaches simple agent-version metadata to the stream for logs/tracing
+// without overwriting existing outgoing metadata (such as trace propagation headers).
 func withAgentMeta(ctx context.Context, agentVersion string) context.Context {
 	if agentVersion == "" {
 		return ctx
 	}
-	md := metadata.Pairs("x-agent-version", agentVersion)
-	return metadata.NewOutgoingContext(ctx, md)
+	return metadata.AppendToOutgoingContext(ctx, "x-agent-version", agentVersion)
 }
 
 func (c *Client) SendExecutionPlans(ctx context.Context, plans []*common_domain.ExecutionPlan, server common_domain.ServerMeta, so SendOptions) (*ingestorv2.ExecutionPlanUploadResult, error) {
-
 	if plans == nil {
 		return &ingestorv2.ExecutionPlanUploadResult{}, nil
 	}
+	ctx, span := c.tracer.Start(ctx, "SendExecutionPlans", trace.WithAttributes(
+		attribute.String("server", server.Host),
+		attribute.Int("plans_count", len(plans)),
+	))
+	defer span.End()
 	// default to ~1 MiB if not provided, with a small safety margin
 	if so.MaxUncompressedBytes <= 0 {
 		so.MaxUncompressedBytes = 900 * 1024
@@ -289,6 +305,10 @@ func (c *Client) streamUploadPlans(ctx context.Context, plans []*common_domain.E
 }
 
 func (c *Client) GetMissingPlansHandles(ctx context.Context, server common_domain.ServerMeta, start time.Time, end time.Time) ([]string, error) {
+	ctx, span := c.tracer.Start(ctx, "GetMissingPlansHandles", trace.WithAttributes(
+		attribute.String("server", server.Host),
+	))
+	defer span.End()
 	stream, err := c.client.GetMissingPlans(ctx, &ingestorv2.GetMissingPlansRequest{
 		Server: &dbmv1.ServerMetadata{
 			Host: server.Host,
@@ -323,6 +343,11 @@ func (c *Client) SendQueryMetrics(ctx context.Context, metrics []*common_domain.
 	if len(metrics) == 0 {
 		return nil
 	}
+	ctx, span := c.tracer.Start(ctx, "SendQueryMetrics", trace.WithAttributes(
+		attribute.String("server", server.Host),
+		attribute.Int("metrics_count", len(metrics)),
+	))
+	defer span.End()
 	protoMetrics := make([]*dbmv1.QueryMetric, 0, len(metrics))
 	for _, m := range metrics {
 		pm, err := converters.QueryMetricToProto(m)
@@ -352,6 +377,11 @@ func (c *Client) SendDeadlocks(ctx context.Context, deadlocks []*common_domain.D
 	if len(deadlocks) == 0 {
 		return nil
 	}
+	ctx, span := c.tracer.Start(ctx, "SendDeadlocks", trace.WithAttributes(
+		attribute.String("server", server.Host),
+		attribute.Int("deadlocks_count", len(deadlocks)),
+	))
+	defer span.End()
 	protoDeadlocks := make([]*dbmv1.DeadlockReport, 0, len(deadlocks))
 	for _, d := range deadlocks {
 		if pd := converters.DeadlockReportToProto(d); pd != nil {

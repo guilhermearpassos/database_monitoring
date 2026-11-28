@@ -12,6 +12,7 @@ import (
 	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/querier/domain"
 	querierv2 "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/querier/v2"
 	dbmv1 "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/v1"
+	"go.opentelemetry.io/otel"
 )
 
 type GetQuerySampleDetailsHandler struct {
@@ -22,10 +23,15 @@ func NewGetQuerySampleDetailsHandler(repo domain.SampleRepository) GetQuerySampl
 	return GetQuerySampleDetailsHandler{repo: repo}
 }
 func (h *GetQuerySampleDetailsHandler) Handle(ctx context.Context, snapID string, sampleID string) (*querierv2.GetSampleDetailsResponse, error) {
+	tracer := otel.Tracer("GetQuerySampleDetails")
+	ctx, span := tracer.Start(ctx, "GetQuerySampleDetails")
+	defer span.End()
+
 	snap, err := h.repo.GetSnapshot(ctx, snapID)
 	if err != nil {
 		return nil, fmt.Errorf("get snapshot %s error: %w", snapID, err)
 	}
+	_, bcSpan := tracer.Start(ctx, "BuildBlockingChain")
 	sampleMap := make(map[string][]*common_domain.QuerySample, len(snap.Samples))
 	var baseQuery *common_domain.QuerySample
 	found := false
@@ -41,6 +47,7 @@ func (h *GetQuerySampleDetailsHandler) Handle(ctx context.Context, snapID string
 		}
 	}
 	if !found || baseQuery == nil {
+		bcSpan.End()
 		return nil, custom_errors.NotFoundErr{Message: fmt.Sprintf("sample %s not found on %s", sampleID, snapID)}
 	}
 	roots := make([]string, 0)
@@ -59,6 +66,7 @@ func (h *GetQuerySampleDetailsHandler) Handle(ctx context.Context, snapID string
 			participants = append(participants, node)
 		}
 	}
+	bcSpan.End()
 	planFound := false
 	var plan *common_domain.ExecutionPlan
 	if baseQuery.PlanHandle != "" {
@@ -73,8 +81,11 @@ func (h *GetQuerySampleDetailsHandler) Handle(ctx context.Context, snapID string
 	}
 	var protoParsedPlan *dbmv1.ParsedExecutionPlan
 	if planFound {
+		_, parseSpan := tracer.Start(ctx, "ParseExecutionPlan")
 		parsedPlan, err2 := parsers.ParseExecutionPlan(plan.XmlData)
 		if err2 != nil {
+			parseSpan.RecordError(err2)
+			parseSpan.End()
 			return nil, fmt.Errorf("parse execution plan error: %w", err2)
 		}
 		protoParsedPlan, err = parsers.PlanToProto(plan.PlanHandle, common_domain.ServerMeta{
@@ -82,8 +93,11 @@ func (h *GetQuerySampleDetailsHandler) Handle(ctx context.Context, snapID string
 			Type: snap.SnapInfo.Server.Type,
 		}, parsedPlan)
 		if err != nil {
+			parseSpan.RecordError(err)
+			parseSpan.End()
 			return nil, fmt.Errorf("parsed execution to proto: %w", err)
 		}
+		parseSpan.End()
 	}
 
 	return &querierv2.GetSampleDetailsResponse{

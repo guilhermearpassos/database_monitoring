@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/fullstorydev/grpchan/inprocgrpc"
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/guilhermearpassos/database-monitoring/internal/appcommon"
@@ -80,7 +79,7 @@ func NewApplicationInstance(ctx context.Context, cfg AppInstanceConfig) Applicat
 	var grpcRuntime *runtimes.GRPCServerRuntime
 	var taskRuntime *runtimes.BackGroundTaskRuntime
 	var grpcUIRuntime *runtimes.GRPCUiRuntime
-	inproc := &inprocgrpc.Channel{}
+	inproc := telemetry.NewInstrumentedInprocChannel()
 	grpcRuntime, err = runtimes.NewGRPCServerRuntime(cfg.Runtimes.GRPCCfg, inproc)
 	if err != nil {
 		panic(err)

@@ -16,6 +16,8 @@ import (
 var _ domain.QueryMetricsRepository = (*PostgresRepo)(nil)
 
 func (p *PostgresRepo) ListQueryMetrics(ctx context.Context, start time.Time, end time.Time, serverID string) ([]*common_domain.QueryMetric, error) {
+	ctx, span := p.tracer.Start(ctx, "ListQueryMetrics")
+	defer span.End()
 	q := `select qss.sql_handle, data from query_stat_sample qss
 inner join public.query_stat_snapshot q on q.id = qss.snap_id
          inner join target t on q.target_id = t.id
@@ -85,6 +87,8 @@ order by q.collected_at desc
 }
 
 func (p *PostgresRepo) GetQueryMetricsSlice(ctx context.Context, start time.Time, end time.Time, serverID string, sampleID string) ([]*common_domain.QueryMetric, error) {
+	ctx, span := p.tracer.Start(ctx, "GetQueryMetricsSlice")
+	defer span.End()
 	q := `select data, q.collected_at from public.query_stat_snapshot q
 inner join query_stat_sample qss on q.id = qss.snap_id
          inner join target t on q.target_id = t.id
