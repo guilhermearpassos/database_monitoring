@@ -126,9 +126,7 @@ export function MyGraph({
         resizeObserver.observe(containerRef.current);
         return () => resizeObserver.disconnect();
     }, []);
-    // Store visibility overrides separately
-    const [visibilityOverrides, setVisibilityOverrides] = useState<FieldConfigSource<GraphFieldConfig>['overrides']>([]);
-
+    // Store visibility overrides keyed by the current series set so they reset automatically when series change
     const allSeriesLabels = useMemo(() => {
         const names: string[] = [];
         for (const frame of data) {
@@ -142,9 +140,15 @@ export function MyGraph({
     }, [data]);
 
     const seriesKey = allSeriesLabels.join('\0');
-    useEffect(() => {
-        setVisibilityOverrides([]);
-    }, [seriesKey]);
+    const [visibilityState, setVisibilityState] = useState<{
+        seriesKey: string;
+        overrides: FieldConfigSource<GraphFieldConfig>['overrides'];
+    }>({ seriesKey: '', overrides: [] });
+
+    const visibilityOverrides = useMemo(
+        () => (visibilityState.seriesKey === seriesKey ? visibilityState.overrides : []),
+        [visibilityState, seriesKey]
+    );
 
     // Compute fieldConfig with colors based on data
     const fieldConfig = useMemo<FieldConfigSource<GraphFieldConfig>>(() => {
@@ -239,21 +243,22 @@ export function MyGraph({
         return;
       }
       const labels = Array.isArray(label) ? label : [label];
-                setVisibilityOverrides((overrides) => {
+                setVisibilityState((prev) => {
+                    const currentOverrides = prev.seriesKey === seriesKey ? prev.overrides : [];
                     const nextConfig = labels.reduce<FieldConfigSource<GraphFieldConfig>>(
                         (nextCfg, seriesLabel) => setSeriesHiddenInConfig(nextCfg, seriesLabel, mode, allSeriesLabels),
                         {
                             defaults: {},
-                            overrides,
+                            overrides: currentOverrides,
                         }
                     );
 
-                    return nextConfig.overrides ?? [];
+                    return { seriesKey, overrides: nextConfig.overrides ?? [] };
                 });
 
             },
         }),
-        [eventBus, onTimeRangeChange, allSeriesLabels]
+        [eventBus, onTimeRangeChange, allSeriesLabels, seriesKey]
     );
 //  useEffect(() => {
 //    if (!onTimeRangeChange) {

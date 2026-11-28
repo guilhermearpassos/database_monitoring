@@ -195,27 +195,35 @@ export const QueryHistoryChart: React.FC<{
   const styles = useStyles2(getStyles);
   const eventBus = useMemo(() => new EventBusSrv(), []);
   const [selectedMetric, setSelectedMetric] = useState<HistoryChartMetric>(initialMetric);
-  const [points, setPoints] = useState<QueryMetricsSeriesPoint[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [refreshCounter, setRefreshCounter] = useState(0);
+  const resolvedRange = useMemo(() => resolveTimeRange(timeRange), [timeRange]);
+  const startIso = resolvedRange.from.toISOString();
+  const endIso = resolvedRange.to.toISOString();
+  const requestKey = server && queryHash ? `${server}\0${queryHash}\0${startIso}\0${endIso}\0${refreshCounter}` : '';
+
+  const [seriesState, setSeriesState] = useState<{
+    key: string;
+    points: QueryMetricsSeriesPoint[];
+    error: string | null;
+  }>({ key: '', points: [], error: null });
+
+  const points = useMemo(
+    () => (requestKey && seriesState.key === requestKey ? seriesState.points : []),
+    [requestKey, seriesState]
+  );
+  const loading = Boolean(requestKey) && seriesState.key !== requestKey;
+  const error = requestKey && seriesState.key === requestKey ? seriesState.error : null;
 
   useEffect(() => {
-    if (!server || !queryHash) {
-      setPoints([]);
-      setError(null);
-      setLoading(false);
+    if (!requestKey) {
       return;
     }
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    const resolved = resolveTimeRange(timeRange);
     const params = new URLSearchParams({
       server,
       queryHash,
-      start: resolved.from.toISOString(),
-      end: resolved.to.toISOString(),
+      start: startIso,
+      end: endIso,
     });
     let sub: { unsubscribe: () => void } | undefined;
     try {
@@ -225,30 +233,35 @@ export const QueryHistoryChart: React.FC<{
       sub = response.subscribe({
         next: (result) => {
           if (!cancelled) {
-            setPoints(result.data || []);
-            setLoading(false);
+            setSeriesState({ key: requestKey, points: result.data || [], error: null });
           }
         },
         error: (err) => {
           if (!cancelled) {
-            setError(extractErrorMessage(err, 'Failed to load execution history'));
-            setPoints([]);
-            setLoading(false);
+            setSeriesState({
+              key: requestKey,
+              points: [],
+              error: extractErrorMessage(err, 'Failed to load execution history'),
+            });
           }
         },
       });
     } catch (err) {
-      if (!cancelled) {
-        setError(extractErrorMessage(err, 'Failed to load execution history'));
-        setPoints([]);
-        setLoading(false);
-      }
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setSeriesState({
+            key: requestKey,
+            points: [],
+            error: extractErrorMessage(err, 'Failed to load execution history'),
+          });
+        }
+      });
     }
     return () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [server, queryHash, timeRange, refreshCounter]);
+  }, [server, queryHash, startIso, endIso, requestKey]);
 
   const summary = useMemo(() => {
     let totalExecs = 0;

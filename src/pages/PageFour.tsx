@@ -155,13 +155,36 @@ const PageFour = () => {
   const selectedDeadlockId = searchParams.get('deadlockId') || '';
 
   const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
-  const [servers, setServers] = useState<Array<ComboboxOption<string>>>([]);
-  const [availableDatabases, setAvailableDatabases] = useState<string[]>([]);
-  const [deadlocks, setDeadlocks] = useState<DeadlockItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [serversError, setServersError] = useState<string | null>(null);
   const [refreshCounter, setRefreshCounter] = useState(0);
+  const startIso = timeRange.from.toISOString();
+  const endIso = timeRange.to.toISOString();
+  const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
+  const deadlocksRequestKey = selectedServer ? `${selectedServer}\0${startIso}\0${endIso}\0${dbParam}\0${refreshCounter}` : '';
+
+  const [serversState, setServersState] = useState<{
+    key: string;
+    servers: Array<ComboboxOption<string>>;
+    error: string | null;
+  }>({ key: '', servers: [], error: null });
+  const [deadlocksState, setDeadlocksState] = useState<{
+    key: string;
+    deadlocks: DeadlockItem[];
+    availableDatabases: string[];
+    error: string | null;
+  }>({ key: '', deadlocks: [], availableDatabases: [], error: null });
+
+  const servers = serversState.servers;
+  const serversError = serversState.key === serversRequestKey ? serversState.error : null;
+  const deadlocks = useMemo(
+    () => (deadlocksRequestKey && deadlocksState.key === deadlocksRequestKey ? deadlocksState.deadlocks : []),
+    [deadlocksRequestKey, deadlocksState]
+  );
+  const availableDatabases = useMemo(
+    () => (deadlocksRequestKey && deadlocksState.key === deadlocksRequestKey ? deadlocksState.availableDatabases : []),
+    [deadlocksRequestKey, deadlocksState]
+  );
+  const loading = Boolean(deadlocksRequestKey) && deadlocksState.key !== deadlocksRequestKey;
+  const error = deadlocksRequestKey && deadlocksState.key === deadlocksRequestKey ? deadlocksState.error : null;
 
   const handleRefresh = useCallback(() => {
     setTimeRange((prev) => resolveTimeRange(prev));
@@ -182,10 +205,9 @@ const PageFour = () => {
 
   useEffect(() => {
     let cancelled = false;
-    setServersError(null);
     const params = new URLSearchParams({
-      start: timeRange.from.toISOString(),
-      end: timeRange.to.toISOString(),
+      start: startIso,
+      end: endIso,
       type: 'databases',
     });
     let sub: { unsubscribe: () => void } | undefined;
@@ -196,25 +218,39 @@ const PageFour = () => {
       sub = response.subscribe({
         next: (result) => {
           if (!cancelled) {
-            setServers((result.data || []).map((s) => ({ label: s.label, value: s.value })));
+            setServersState({
+              key: serversRequestKey,
+              servers: (result.data || []).map((s) => ({ label: s.label, value: s.value })),
+              error: null,
+            });
           }
         },
         error: (err) => {
           if (!cancelled) {
-            setServersError(extractErrorMessage(err, 'Failed to load servers'));
+            setServersState((prev) => ({
+              ...prev,
+              key: serversRequestKey,
+              error: extractErrorMessage(err, 'Failed to load servers'),
+            }));
           }
         },
       });
     } catch (err) {
-      if (!cancelled) {
-        setServersError(extractErrorMessage(err, 'Failed to load servers'));
-      }
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setServersState((prev) => ({
+            ...prev,
+            key: serversRequestKey,
+            error: extractErrorMessage(err, 'Failed to load servers'),
+          }));
+        }
+      });
     }
     return () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [timeRange, refreshCounter]);
+  }, [startIso, endIso, serversRequestKey]);
 
   useEffect(() => {
     if (!selectedServer && servers.length === 1) {
@@ -223,20 +259,14 @@ const PageFour = () => {
   }, [selectedServer, servers, updateParams]);
 
   useEffect(() => {
-    if (!selectedServer) {
-      setDeadlocks([]);
-      setAvailableDatabases([]);
-      setError(null);
-      setLoading(false);
+    if (!deadlocksRequestKey) {
       return;
     }
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     const params = new URLSearchParams({
       server: selectedServer,
-      start: timeRange.from.toISOString(),
-      end: timeRange.to.toISOString(),
+      start: startIso,
+      end: endIso,
     });
     if (selectedDatabases.length > 0) {
       params.set('databases', selectedDatabases.join(','));
@@ -249,31 +279,42 @@ const PageFour = () => {
       sub = response.subscribe({
         next: (result) => {
           if (!cancelled) {
-            setDeadlocks(result.data?.deadlocks || []);
-            setAvailableDatabases(result.data?.available_databases || []);
-            setLoading(false);
+            setDeadlocksState({
+              key: deadlocksRequestKey,
+              deadlocks: result.data?.deadlocks || [],
+              availableDatabases: result.data?.available_databases || [],
+              error: null,
+            });
           }
         },
         error: (err) => {
           if (!cancelled) {
-            setError(extractErrorMessage(err, 'Failed to load deadlocks'));
-            setDeadlocks([]);
-            setLoading(false);
+            setDeadlocksState((prev) => ({
+              ...prev,
+              key: deadlocksRequestKey,
+              deadlocks: [],
+              error: extractErrorMessage(err, 'Failed to load deadlocks'),
+            }));
           }
         },
       });
     } catch (err) {
-      if (!cancelled) {
-        setError(extractErrorMessage(err, 'Failed to load deadlocks'));
-        setDeadlocks([]);
-        setLoading(false);
-      }
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setDeadlocksState((prev) => ({
+            ...prev,
+            key: deadlocksRequestKey,
+            deadlocks: [],
+            error: extractErrorMessage(err, 'Failed to load deadlocks'),
+          }));
+        }
+      });
     }
     return () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [selectedServer, timeRange, selectedDatabases, refreshCounter]);
+  }, [selectedServer, startIso, endIso, selectedDatabases, deadlocksRequestKey]);
 
   const filteredDeadlocks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
