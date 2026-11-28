@@ -551,7 +551,12 @@ const PageFour = () => {
           </div>
 
           <div className={styles.section}>
-            <DeadlocksTimeline deadlocks={filteredDeadlocks} timeRange={timeRange} />
+            <DeadlocksTimeline
+              deadlocks={filteredDeadlocks}
+              timeRange={timeRange}
+              loading={loading}
+              onTimeRangeChange={handleTimeRangeChange}
+            />
           </div>
 
           <DeadlocksTable

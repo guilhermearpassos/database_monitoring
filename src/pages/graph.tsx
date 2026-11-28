@@ -38,6 +38,7 @@ interface Props {
     drawStyle?: GraphDrawStyle;
     stacked?: boolean;
     unit?: string;
+    seriesColors?: Record<string, string>;
 }
 
 function setSeriesHiddenInConfig(
@@ -100,6 +101,7 @@ export function MyGraph({
                             drawStyle = GraphDrawStyle.Bars,
                             stacked = true,
                             unit = "short",
+                            seriesColors,
                         }: Props) {
     const theme = useTheme2();
 
@@ -152,6 +154,25 @@ export function MyGraph({
 
         if (data[0]?.fields) {
             for (const field of data[0].fields) {
+                if (field.type === 'time') {
+                    continue;
+                }
+                const explicitColor = seriesColors?.[field.name];
+                if (explicitColor) {
+                    colorOverrides.push({
+                        matcher: { id: "byName", options: field.name },
+                        properties: [
+                            {
+                                id: "color",
+                                value: {
+                                    mode: "fixed",
+                                    fixedColor: explicitColor,
+                                },
+                            },
+                        ],
+                    });
+                    continue;
+                }
                 const color = getWaitEventColorNoDefault(field.name);
                 if (!color) {
                     missing.push(field.name);
@@ -172,7 +193,7 @@ export function MyGraph({
             }
         }
 
-        if (missing.length > 0) {
+        if (!seriesColors && missing.length > 0) {
             console.warn("Missing colors for:", missing);
         }
 
@@ -197,7 +218,7 @@ export function MyGraph({
             },
             overrides: [...colorOverrides, ...visibilityOverrides],
         };
-    }, [data, visibilityOverrides, drawStyle, stacked, unit]);
+    }, [data, visibilityOverrides, drawStyle, stacked, unit, seriesColors]);
 
     const panelContext: PanelContext = useMemo(
         () => ({
