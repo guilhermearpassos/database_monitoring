@@ -26,12 +26,38 @@ message PlanNode {
     double estimated_cost = 6;
     string parallel = 7;
   }
+  message Details {
+    string node_id = 1;
+    string database = 2;
+    string schema = 3;
+    string table = 4;
+    string index = 5;
+    string index_kind = 6;
+    bool is_lookup = 7;
+    bool ordered = 8;
+    string scan_direction = 9;
+    repeated string seek_predicates = 10;
+    string predicate = 11;
+    repeated string order_by = 12;
+    bool distinct_sort = 13;
+    repeated string group_by = 14;
+    repeated string hash_keys = 15;
+    repeated string outer_references = 16;
+    string top_expression = 17;
+    repeated string output_columns = 18;
+    double estimate_rows_read = 19;
+    double table_cardinality = 20;
+    int32 avg_row_size = 21;
+    repeated string warnings = 22;
+    string remote_object = 23;
+  }
   string name = 1;
   double estimated_rows = 2;
   double subtree_cost = 3;
   double node_cost = 4;
   Header header = 5;
   repeated PlanNode nodes = 7;
+  Details details = 8;
 
 }
 
