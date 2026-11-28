@@ -720,7 +720,9 @@ cross apply (select CONVERT(varbinary(64), j.[value], 1) as handle) h
 cross apply sys.dm_exec_text_query_plan(h.handle, 0, -1) p
 OPTION (MAXDOP 1)
 `
-	rows, err2 := db.QueryContext(ctx, query, handlesJSON)
+	// Bind as nvarchar(max) so go-mssqldb does not emit a distinct nvarchar(N)
+	// parameter length per batch size and pollute the SQL Server plan cache.
+	rows, err2 := db.QueryContext(ctx, query, mssql.NVarCharMax(handlesJSON))
 	if err2 != nil {
 		return nil, fmt.Errorf("fetch plans: %w", err2)
 	}
@@ -806,40 +808,44 @@ func (s SqlServerSnapshotter) CollectQueryMetrics(ctx context.Context, databases
 	collectionTime := time.Now().UTC()
 	query := monitoringSessionPrefix + `
 with qstats as (
-    select query_hash,
-           plan_handle,
-           last_execution_time,
-           last_elapsed_time,
+    select qs.query_hash,
+           qs.plan_handle,
+           qs.last_execution_time,
+           qs.last_elapsed_time,
            CONVERT(varbinary(72),
-               CONVERT(binary(64), plan_handle) +
-               CONVERT(binary(4), statement_start_offset) +
-               CONVERT(binary(4), statement_end_offset)
+               CONVERT(binary(64), qs.plan_handle) +
+               CONVERT(binary(4), qs.statement_start_offset) +
+               CONVERT(binary(4), qs.statement_end_offset)
            ) as plan_handle_and_offsets,
-           (select value from sys.dm_exec_plan_attributes(plan_handle) where attribute = 'dbid') as dbid,
-           execution_count,
-           total_worker_time,
-           total_physical_reads,
-           total_logical_writes,
-           total_logical_reads,
-           total_clr_time,
-           total_elapsed_time,
-           total_rows,
-           total_dop,
-           total_grant_kb,
-           total_used_grant_kb,
-           total_ideal_grant_kb,
-           total_reserved_threads,
-           total_used_threads,
-           total_columnstore_segment_reads,
-           total_columnstore_segment_skips,
-           total_spills
-    from sys.dm_exec_query_stats
-    where last_execution_time > dateadd(second, -120, getdate())
+           isnull(cast(pa.value as int), 0) as dbid,
+           qs.execution_count,
+           qs.total_worker_time,
+           qs.total_physical_reads,
+           qs.total_logical_writes,
+           qs.total_logical_reads,
+           qs.total_clr_time,
+           qs.total_elapsed_time,
+           qs.total_rows,
+           qs.total_dop,
+           qs.total_grant_kb,
+           qs.total_used_grant_kb,
+           qs.total_ideal_grant_kb,
+           qs.total_reserved_threads,
+           qs.total_used_threads,
+           qs.total_columnstore_segment_reads,
+           qs.total_columnstore_segment_skips,
+           qs.total_spills
+    from sys.dm_exec_query_stats qs
+             outer apply (
+                 select value
+                 from sys.dm_exec_plan_attributes(qs.plan_handle)
+                 where attribute = 'dbid'
+             ) pa
+    where qs.last_execution_time > dateadd(second, -120, getdate())
 ),
 qstats_aggr as (
     select query_hash,
-           isnull(cast(s.dbid as int), 0)       as dbid,
-           isnull(d.name, '')                   as db_name,
+           dbid,
            max(plan_handle_and_offsets)         as plan_handle_and_offsets,
            max(last_execution_time)             as last_execution_time,
            max(last_elapsed_time)               as last_elapsed_time,
@@ -860,9 +866,8 @@ qstats_aggr as (
            sum(total_columnstore_segment_reads) as total_columnstore_segment_reads,
            sum(total_columnstore_segment_skips) as total_columnstore_segment_skips,
            sum(total_spills)                    as total_spills
-    from qstats s
-             left join sys.databases d on s.dbid = d.database_id
-    group by query_hash, isnull(cast(s.dbid as int), 0), isnull(d.name, '')
+    from qstats
+    group by query_hash, dbid
 ),
 qstats_aggr_split as (
     select convert(varbinary(64), substring(plan_handle_and_offsets, 1, 64))  as plan_handle,
@@ -870,7 +875,6 @@ qstats_aggr_split as (
            convert(int, convert(varbinary(4), substring(plan_handle_and_offsets, 69, 4))) as statement_end_offset,
            query_hash,
            dbid,
-           db_name,
            last_execution_time,
            last_elapsed_time,
            execution_count,
@@ -894,7 +898,7 @@ qstats_aggr_split as (
 )
 select qas.query_hash,
        qas.dbid,
-       qas.db_name,
+       isnull(d.name, '') as db_name,
        qas.last_execution_time,
        qas.last_elapsed_time,
        qas.execution_count,
@@ -927,6 +931,7 @@ select qas.query_hash,
            ELSE st.text
        END as statement_text
 from qstats_aggr_split qas
+         left join sys.databases d on qas.dbid = d.database_id
          cross apply sys.dm_exec_sql_text(qas.plan_handle) st
 where st.text is not null
 OPTION (MAXDOP 1)
@@ -1160,28 +1165,40 @@ func (s SqlServerSnapshotter) CollectDeadlocks(ctx context.Context, databases []
 	return reports, nil
 }
 
+func advanceDeadlockCursor(curFile string, curOffset int64, candFile string, candOffset int64) (string, int64) {
+	if candFile == "" {
+		return curFile, curOffset
+	}
+	if curFile == "" || candFile > curFile || (candFile == curFile && candOffset > curOffset) {
+		return candFile, candOffset
+	}
+	return curFile, curOffset
+}
+
 func (s SqlServerSnapshotter) queryDeadlocksFromFileTarget(
 	ctx context.Context,
 	initialFile string,
 	initialOffset int64,
 	since time.Time,
 ) ([]rawDeadlockRow, string, int64, error) {
-	fileArg := sql.NullString{String: initialFile, Valid: initialFile != ""}
 	offsetArg := sql.NullInt64{Int64: initialOffset, Valid: initialFile != ""}
 
+	// Omit ORDER BY so SQL Server streams rows from fn_xe_file_target_read_file
+	// without materializing NVARCHAR(MAX) event_data into a TempDB Sort worktable,
+	// bind initialFile as nvarchar(max) to avoid per-length plan cache entries,
+	// and compare timestamp_utc directly (datetimeoffset(7)) without per-row CAST.
 	query := monitoringSessionPrefix + `
 SELECT
     CAST(timestamp_utc AS datetime2(7)) AS occurred_at,
     file_name,
     file_offset,
     event_data AS deadlock_xml
-FROM sys.fn_xe_file_target_read_file(N'system_health*.xel', NULL, ?, ?)
+FROM sys.fn_xe_file_target_read_file(N'system_health*.xel', NULL, NULLIF(?, N''), ?)
 WHERE object_name = 'xml_deadlock_report'
-  AND CAST(timestamp_utc AS datetime2(7)) >= ?
-ORDER BY timestamp_utc ASC
+  AND timestamp_utc >= ?
 OPTION (MAXDOP 1)
 `
-	rows, err := s.db.QueryContext(ctx, query, fileArg, offsetArg, since.UTC())
+	rows, err := s.db.QueryContext(ctx, query, mssql.NVarCharMax(initialFile), offsetArg, since.UTC())
 	if err != nil {
 		return nil, "", 0, err
 	}
@@ -1200,25 +1217,46 @@ OPTION (MAXDOP 1)
 		if err := rows.Scan(&occurredAt, &fileName, &fileOffset, &xmlText); err != nil {
 			return nil, "", 0, fmt.Errorf("scan deadlock file target row: %w", err)
 		}
+		var rowFile string
+		var rowOffset int64
 		if fileName.Valid && fileName.String != "" {
-			lastFile = fileName.String
+			rowFile = fileName.String
 			if fileOffset.Valid {
-				lastOffset = fileOffset.Int64
+				rowOffset = fileOffset.Int64
 			}
+			lastFile, lastOffset = advanceDeadlockCursor(lastFile, lastOffset, rowFile, rowOffset)
 		}
 		if !xmlText.Valid || strings.TrimSpace(xmlText.String) == "" {
 			continue
 		}
 		out = append(out, rawDeadlockRow{
 			occurredAt: occurredAt.UTC(),
-			fileName:   lastFile,
-			fileOffset: lastOffset,
+			fileName:   rowFile,
+			fileOffset: rowOffset,
 			xmlReport:  xmlText.String,
 		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, "", 0, fmt.Errorf("deadlock file target rows.Err: %w", err)
 	}
+	slices.SortFunc(out, func(a, b rawDeadlockRow) int {
+		if a.occurredAt.Before(b.occurredAt) {
+			return -1
+		}
+		if a.occurredAt.After(b.occurredAt) {
+			return 1
+		}
+		if a.fileName != b.fileName {
+			return strings.Compare(a.fileName, b.fileName)
+		}
+		if a.fileOffset < b.fileOffset {
+			return -1
+		}
+		if a.fileOffset > b.fileOffset {
+			return 1
+		}
+		return 0
+	})
 	return out, lastFile, lastOffset, nil
 }
 

@@ -108,3 +108,33 @@ func TestPruneStaleQueryCounters(t *testing.T) {
 		t.Fatalf("expected fresh query counter entry to remain")
 	}
 }
+
+func TestAdvanceDeadlockCursor(t *testing.T) {
+	// Cold start advances to first observed file/offset.
+	f, o := advanceDeadlockCursor("", 0, "system_health_0_100.xel", 4096)
+	if f != "system_health_0_100.xel" || o != 4096 {
+		t.Fatalf("got (%q, %d), want (system_health_0_100.xel, 4096)", f, o)
+	}
+
+	// Same file with higher offset advances.
+	f, o = advanceDeadlockCursor(f, o, "system_health_0_100.xel", 8192)
+	if f != "system_health_0_100.xel" || o != 8192 {
+		t.Fatalf("got (%q, %d), want (system_health_0_100.xel, 8192)", f, o)
+	}
+
+	// Out-of-order lower offset or older file does NOT regress cursor.
+	f, o = advanceDeadlockCursor(f, o, "system_health_0_100.xel", 2048)
+	if f != "system_health_0_100.xel" || o != 8192 {
+		t.Fatalf("cursor regressed on lower offset: (%q, %d)", f, o)
+	}
+	f, o = advanceDeadlockCursor(f, o, "system_health_0_099.xel", 99999)
+	if f != "system_health_0_100.xel" || o != 8192 {
+		t.Fatalf("cursor regressed on older file: (%q, %d)", f, o)
+	}
+
+	// Newer rollover file advances even if offset is smaller.
+	f, o = advanceDeadlockCursor(f, o, "system_health_0_101.xel", 1024)
+	if f != "system_health_0_101.xel" || o != 1024 {
+		t.Fatalf("got (%q, %d), want (system_health_0_101.xel, 1024)", f, o)
+	}
+}
