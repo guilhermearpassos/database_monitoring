@@ -1,12 +1,15 @@
 package collector
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestPlanHandleValidation(t *testing.T) {
@@ -136,5 +139,97 @@ func TestAdvanceDeadlockCursor(t *testing.T) {
 	f, o = advanceDeadlockCursor(f, o, "system_health_0_101.xel", 1024)
 	if f != "system_health_0_101.xel" || o != 1024 {
 		t.Fatalf("got (%q, %d), want (system_health_0_101.xel, 1024)", f, o)
+	}
+}
+
+func TestAggregateQueryMetricRows(t *testing.T) {
+	t1 := time.Date(2026, 11, 28, 18, 0, 0, 0, time.UTC)
+	t2 := t1.Add(10 * time.Second)
+
+	rows := []rawQueryMetricRow{
+		{
+			queryHash:         "hashA",
+			dbID:              1,
+			text:              "SELECT old",
+			lastExecutionTime: t1,
+			lastElapsedTime:   500,
+			counters:          map[string]int64{"executionCount": 2, "totalWorkerTime": 100, "totalLogicalReads": 10},
+		},
+		{
+			queryHash:         "hashA",
+			dbID:              1,
+			text:              "SELECT newer",
+			lastExecutionTime: t2,
+			lastElapsedTime:   300,
+			counters:          map[string]int64{"executionCount": 3, "totalWorkerTime": 250, "totalLogicalReads": 25},
+		},
+		{
+			queryHash:         "hashA",
+			dbID:              2,
+			text:              "SELECT other db",
+			lastExecutionTime: t1,
+			lastElapsedTime:   100,
+			counters:          map[string]int64{"executionCount": 4, "totalWorkerTime": 40, "totalLogicalReads": 5},
+		},
+	}
+
+	got := aggregateQueryMetricRows(rows)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 aggregated entries (same hash across 2 DBs), got %d", len(got))
+	}
+
+	first := got[0]
+	if first.queryHash != "hashA" || first.dbID != 1 {
+		t.Fatalf("unexpected first entry key: %+v", first)
+	}
+	if first.counters["executionCount"] != 5 || first.counters["totalWorkerTime"] != 350 || first.counters["totalLogicalReads"] != 35 {
+		t.Fatalf("unexpected summed counters: %+v", first.counters)
+	}
+	if !first.lastExecutionTime.Equal(t2) || first.text != "SELECT newer" {
+		t.Fatalf("expected latest timestamp/text, got ts=%v text=%q", first.lastExecutionTime, first.text)
+	}
+	if first.lastElapsedTime != 500 {
+		t.Fatalf("expected max lastElapsedTime=500, got %d", first.lastElapsedTime)
+	}
+
+	second := got[1]
+	if second.dbID != 2 || second.counters["executionCount"] != 4 {
+		t.Fatalf("unexpected second entry: %+v", second)
+	}
+}
+
+func TestWithTraceContext(t *testing.T) {
+	tid, err := trace.TraceIDFromHex("0102030405060708090a0b0c0d0e0f10")
+	if err != nil {
+		t.Fatalf("TraceIDFromHex: %v", err)
+	}
+	sid, err := trace.SpanIDFromHex("1112131415161718")
+	if err != nil {
+		t.Fatalf("SpanIDFromHex: %v", err)
+	}
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    tid,
+		SpanID:     sid,
+		TraceFlags: trace.FlagsSampled,
+	})
+	ctx := trace.ContextWithSpanContext(context.Background(), sc)
+
+	q, args := withTraceContext(ctx, "SELECT 1 WHERE id = ?", 42, "abc")
+	if !strings.HasPrefix(q, tracedSessionPrefix) || !strings.HasSuffix(q, "SELECT 1 WHERE id = ?") {
+		t.Fatalf("unexpected query prefix/body: %q", q)
+	}
+	if len(args) != 3 {
+		t.Fatalf("expected 3 args (traceContext + 2 original), got %d", len(args))
+	}
+	raw, ok := args[0].([]byte)
+	if !ok || len(raw) != 128 {
+		t.Fatalf("expected 128-byte trace context slice as first arg, got %T len=%d", args[0], len(raw))
+	}
+	parsed := parseContext(raw)
+	if !parsed.IsTraceParent || parsed.TraceId != "0102030405060708090a0b0c0d0e0f10" || parsed.SpanId != "1112131415161718" {
+		t.Fatalf("round-tripped trace context mismatch: %+v", parsed)
+	}
+	if args[1] != 42 || args[2] != "abc" {
+		t.Fatalf("original args shifted/corrupted: %v", args[1:])
 	}
 }
