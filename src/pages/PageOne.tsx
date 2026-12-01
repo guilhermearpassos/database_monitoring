@@ -27,7 +27,7 @@ import {
 import { css } from '@emotion/css';
 import { BarChart3, FileSearch, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { MyGraph } from './graph';
-import { QueryDetailsComponent } from '../components/QueryDetails/Details';
+import { DetailsTabId, QueryDetailsComponent } from '../components/QueryDetails/Details';
 import { SnapshotSummaryItem } from '../components/Snapshots/types';
 import { SnapshotSortField, SnapshotsTable, SortDirection } from '../components/Snapshots/SnapshotsTable';
 import {
@@ -179,6 +179,9 @@ const PageOne = () => {
   const selectedServer = searchParams.get('server') || '';
   const expandedSnapId = searchParams.get('snapId') || null;
   const drawerSampleId = searchParams.get('sampleId') || '';
+  const rawDrawerTab = searchParams.get('tab');
+  const drawerInitialTab: DetailsTabId =
+    rawDrawerTab === 'plan' || rawDrawerTab === 'blocking' || rawDrawerTab === 'history' ? rawDrawerTab : 'overview';
   const onlyBlocking = searchParams.get('onlyBlocking') === '1';
   const waitFilter = searchParams.get('wait') || '';
   const chartMetric: 'connections' | 'wait_time_ms' =
@@ -613,6 +616,7 @@ const PageOne = () => {
           onClose={() =>
             updateParams((p) => {
               p.delete('sampleId');
+              p.delete('tab');
             })
           }
         >
@@ -622,7 +626,7 @@ const PageOne = () => {
               sampleID={drawerSampleId}
               timeRange={timeRange}
               server={selectedServer}
-              initialTab="overview"
+              initialTab={drawerInitialTab}
               onSelectSample={(snapId, sampleId) =>
                 updateParams((p) => {
                   p.set('snapId', snapId);

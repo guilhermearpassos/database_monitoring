@@ -148,6 +148,7 @@ const PageFour = () => {
   const selectedDatabases = useMemo(() => parseCSVString(dbParam), [dbParam]);
   const selectedPatterns = useMemo(() => parseCSVString(patternsParam), [patternsParam]);
   const searchQuery = searchParams.get('q') || '';
+  const queryHashFilter = searchParams.get('queryHash') || '';
   const viewMode: DeadlocksViewMode = searchParams.get('view') === 'patterns' ? 'patterns' : 'events';
   const defaultSortField: DeadlocksSortField = viewMode === 'patterns' ? 'occurrences' : 'timestamp';
   const sortField = (searchParams.get('sort') as DeadlocksSortField) || defaultSortField;
@@ -159,7 +160,9 @@ const PageFour = () => {
   const startIso = timeRange.from.toISOString();
   const endIso = timeRange.to.toISOString();
   const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
-  const deadlocksRequestKey = selectedServer ? `${selectedServer}\0${startIso}\0${endIso}\0${dbParam}\0${refreshCounter}` : '';
+  const deadlocksRequestKey = selectedServer
+    ? `${selectedServer}\0${startIso}\0${endIso}\0${dbParam}\0${queryHashFilter}\0${refreshCounter}`
+    : '';
 
   const [serversState, setServersState] = useState<{
     key: string;
@@ -271,6 +274,9 @@ const PageFour = () => {
     if (selectedDatabases.length > 0) {
       params.set('databases', selectedDatabases.join(','));
     }
+    if (queryHashFilter) {
+      params.set('queryHash', queryHashFilter);
+    }
     let sub: { unsubscribe: () => void } | undefined;
     try {
       const response: Observable<FetchResponse<DeadlocksResponse>> = getBackendSrv().fetch({
@@ -314,7 +320,7 @@ const PageFour = () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [selectedServer, startIso, endIso, selectedDatabases, deadlocksRequestKey]);
+  }, [selectedServer, startIso, endIso, selectedDatabases, queryHashFilter, deadlocksRequestKey]);
 
   const filteredDeadlocks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -326,8 +332,9 @@ const PageFour = () => {
         const hay = [
           d.diagnosis?.pattern_label || '',
           (d.databases ?? []).join(' '),
+          (d.query_hashes ?? []).join(' '),
           ...(d.processes ?? []).map(
-            (p) => `${p.spid} ${p.client_app} ${p.login_name} ${p.host_name} ${p.active_sql} ${p.input_buf}`
+            (p) => `${p.spid} ${p.client_app} ${p.login_name} ${p.host_name} ${p.query_hash || ''} ${p.active_sql} ${p.input_buf}`
           ),
           ...(d.resources ?? []).map((r) => `${r.object_name} ${r.index_name} ${r.type}`),
         ]
@@ -344,6 +351,7 @@ const PageFour = () => {
   const kpis = useMemo(() => {
     const uniquePatterns = new Set(filteredDeadlocks.map((d) => d.fingerprint || d.id)).size;
     const objCounts: Record<string, number> = {};
+    const queryStats: Record<string, { hash: string; victimCount: number; totalCount: number; db: string; sql: string }> = {};
     let maxWaitMs = 0;
     for (const d of filteredDeadlocks) {
       if (d.max_wait_ms > maxWaitMs) {
@@ -359,14 +367,56 @@ const PageFour = () => {
       for (const label of seenLabels) {
         objCounts[label] = (objCounts[label] || 0) + 1;
       }
+
+      const victimSet = new Set<string>(d.victim_query_hashes ?? []);
+      const allSet = new Set<string>(d.query_hashes ?? []);
+      const procMeta: Record<string, { db: string; sql: string }> = {};
+      for (const p of d.processes ?? []) {
+        if (!p.query_hash) {
+          continue;
+        }
+        allSet.add(p.query_hash);
+        if (p.is_victim) {
+          victimSet.add(p.query_hash);
+        }
+        if (!procMeta[p.query_hash]) {
+          procMeta[p.query_hash] = {
+            db: p.current_db_name || d.databases?.[0] || '',
+            sql: (p.active_sql || p.input_buf || '').replace(/\s+/g, ' ').trim(),
+          };
+        }
+      }
+      for (const qh of allSet) {
+        if (!queryStats[qh]) {
+          queryStats[qh] = {
+            hash: qh,
+            victimCount: 0,
+            totalCount: 0,
+            db: procMeta[qh]?.db || d.databases?.[0] || '',
+            sql: procMeta[qh]?.sql || '',
+          };
+        }
+        queryStats[qh].totalCount += 1;
+        if (victimSet.has(qh)) {
+          queryStats[qh].victimCount += 1;
+        }
+        if (!queryStats[qh].sql && procMeta[qh]?.sql) {
+          queryStats[qh].sql = procMeta[qh].sql;
+        }
+      }
     }
     const topObj = Object.entries(objCounts).sort((a, b) => b[1] - a[1])[0];
+    const topVictimQueries = Object.values(queryStats)
+      .filter((s) => s.victimCount > 0)
+      .sort((a, b) => b.victimCount - a.victimCount || b.totalCount - a.totalCount)
+      .slice(0, 5);
     return {
       total: filteredDeadlocks.length,
       uniquePatterns,
       topObject: topObj ? topObj[0] : '-',
       topObjectCount: topObj ? topObj[1] : 0,
       maxWaitMs,
+      topVictimQueries,
     };
   }, [filteredDeadlocks]);
 
@@ -421,7 +471,8 @@ const PageFour = () => {
     navigate(`${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, { from, to })}`);
   };
 
-  const hasActiveFilters = selectedDatabases.length > 0 || selectedPatterns.length > 0 || searchQuery.length > 0;
+  const hasActiveFilters =
+    selectedDatabases.length > 0 || selectedPatterns.length > 0 || searchQuery.length > 0 || queryHashFilter.length > 0;
 
   return (
     <PluginPage>
@@ -536,6 +587,18 @@ const PageFour = () => {
             />
           </div>
 
+          {queryHashFilter && (
+            <Button
+              size="sm"
+              variant="secondary"
+              fill="outline"
+              onClick={() => updateParams((p) => p.delete('queryHash'))}
+            >
+              <span>Query Hash: {queryHashFilter}</span>
+              <X size={12} style={{ marginLeft: 5 }} />
+            </Button>
+          )}
+
           {hasActiveFilters && (
             <Button
               size="sm"
@@ -546,6 +609,7 @@ const PageFour = () => {
                   p.delete('db');
                   p.delete('patterns');
                   p.delete('q');
+                  p.delete('queryHash');
                 })
               }
             >
@@ -600,6 +664,110 @@ const PageFour = () => {
             />
           </div>
 
+          {kpis.topVictimQueries.length > 0 && (
+            <div className={styles.section}>
+              <div className={styles.kpiCard} style={{ overflowX: 'auto' }}>
+                <div className={styles.kpiLabel} style={{ marginBottom: 8 }}>
+                  Most Frequent Deadlock Victim Queries (Error 1205)
+                </div>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                  <thead>
+                    <tr style={{ textAlign: 'left', opacity: 0.75, fontSize: 11, textTransform: 'uppercase' }}>
+                      <th style={{ padding: '4px 8px' }}>Query Hash</th>
+                      <th style={{ padding: '4px 8px' }}>Database</th>
+                      <th style={{ padding: '4px 8px' }}>Statement</th>
+                      <th style={{ padding: '4px 8px', textAlign: 'right' }}>Victim / Total</th>
+                      <th style={{ padding: '4px 8px', textAlign: 'right' }}>Victim Rate</th>
+                      <th style={{ padding: '4px 8px', textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {kpis.topVictimQueries.map((v) => {
+                      const pct = v.totalCount > 0 ? Math.round((v.victimCount / v.totalCount) * 100) : 0;
+                      return (
+                        <tr key={v.hash} style={{ borderTop: '1px solid rgba(128,128,128,0.18)' }}>
+                          <td
+                            style={{
+                              padding: '6px 8px',
+                              fontFamily: 'monospace',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title={v.hash}
+                          >
+                            {v.hash}
+                          </td>
+                          <td style={{ padding: '6px 8px', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+                            {v.db || '-'}
+                          </td>
+                          <td
+                            style={{
+                              padding: '6px 8px',
+                              fontFamily: 'monospace',
+                              maxWidth: 360,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title={v.sql}
+                          >
+                            {v.sql || '—'}
+                          </td>
+                          <td
+                            style={{
+                              padding: '6px 8px',
+                              textAlign: 'right',
+                              fontFamily: 'monospace',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <strong style={{ color: '#e02f44' }}>{v.victimCount}</strong> / {v.totalCount}
+                          </td>
+                          <td
+                            style={{
+                              padding: '6px 8px',
+                              textAlign: 'right',
+                              fontFamily: 'monospace',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {pct}%
+                          </td>
+                          <td style={{ padding: '6px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              fill="text"
+                              onClick={() => updateParams((p) => setOptionalParam(p, 'queryHash', v.hash))}
+                            >
+                              Filter
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              fill="outline"
+                              style={{ marginLeft: 4 }}
+                              onClick={() =>
+                                navigate(
+                                  `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+                                    queryHash: v.hash,
+                                    queryDb: v.db || null,
+                                  })}`
+                                )
+                              }
+                            >
+                              <BarChart3 size={12} />
+                              <span style={{ marginLeft: 4 }}>Profile</span>
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           <DeadlocksTable
             deadlocks={filteredDeadlocks}
             viewMode={viewMode}
@@ -622,11 +790,22 @@ const PageFour = () => {
             <DeadlockDrawer
               deadlock={selectedDeadlock}
               onOpenSnapshotsAround={handleOpenSnapshotsAround}
-              onOpenPlanAnalysis={(db) =>
-                navigate(`${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams, { db: db || null })}`)
+              onOpenPlanAnalysis={(db, queryHash) =>
+                navigate(
+                  `${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams, {
+                    db: db || null,
+                    q: queryHash || null,
+                  })}`
+                )
               }
-              onOpenQueryMetrics={(db) =>
-                navigate(`${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { db: db || null })}`)
+              onOpenQueryMetrics={(db, queryHash) =>
+                navigate(
+                  `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+                    queryHash: queryHash || null,
+                    queryDb: queryHash ? db || null : null,
+                    db: queryHash ? null : db || null,
+                  })}`
+                )
               }
             />
           </div>

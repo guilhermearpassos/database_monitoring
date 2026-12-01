@@ -65,7 +65,7 @@ type DeadlocksCollection struct {
 
 func (cfg *DeadlocksCollection) GetDeadlocksInterval() time.Duration {
 	if cfg.Interval == 0 {
-		return 30 * time.Second
+		return 60 * time.Second
 	}
 	return cfg.Interval
 }

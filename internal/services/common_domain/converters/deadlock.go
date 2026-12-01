@@ -15,18 +15,21 @@ func DeadlockReportToProto(d *common_domain.DeadlockReport) *dbmv1.DeadlockRepor
 		ts = timestamppb.New(d.OccurredAt)
 	}
 	return &dbmv1.DeadlockReport{
-		Id:            d.ID,
-		Server:        &dbmv1.ServerMetadata{Host: d.Server.Host, Type: d.Server.Type},
-		OccurredAt:    ts,
-		XmlReport:     d.XMLReport,
-		XmlHash:       d.XMLHash,
-		Fingerprint:   d.Fingerprint,
-		Pattern:       d.Pattern,
-		Databases:     d.Databases,
-		VictimSpid:    d.VictimSPID,
-		MaxWaitMs:     d.MaxWaitMs,
-		ProcessCount:  d.ProcessCount,
-		ResourceCount: d.ResourceCount,
+		Id:               d.ID,
+		Server:           &dbmv1.ServerMetadata{Host: d.Server.Host, Type: d.Server.Type},
+		OccurredAt:       ts,
+		XmlReport:        d.XMLReport,
+		XmlHash:          d.XMLHash,
+		Fingerprint:      d.Fingerprint,
+		Pattern:          d.Pattern,
+		Databases:        d.Databases,
+		VictimSpid:       d.VictimSPID,
+		MaxWaitMs:        d.MaxWaitMs,
+		ProcessCount:     d.ProcessCount,
+		ResourceCount:    d.ResourceCount,
+		QueryHashes:       d.QueryHashes,
+		VictimQueryHashes: d.VictimQueryHashes,
+		FrameQueryHashes:  d.FrameQueryHashes,
 	}
 }
 
@@ -42,17 +45,20 @@ func DeadlockReportToDomain(p *dbmv1.DeadlockReport) *common_domain.DeadlockRepo
 		}
 	}
 	return &common_domain.DeadlockReport{
-		ID:            p.GetId(),
-		Server:        srv,
-		OccurredAt:    p.GetOccurredAt().AsTime(),
-		XMLReport:     p.GetXmlReport(),
-		XMLHash:       p.GetXmlHash(),
-		Fingerprint:   p.GetFingerprint(),
-		Pattern:       p.GetPattern(),
-		Databases:     p.GetDatabases(),
-		VictimSPID:    p.GetVictimSpid(),
-		MaxWaitMs:     p.GetMaxWaitMs(),
-		ProcessCount:  p.GetProcessCount(),
-		ResourceCount: p.GetResourceCount(),
+		ID:                p.GetId(),
+		Server:            srv,
+		OccurredAt:        p.GetOccurredAt().AsTime(),
+		XMLReport:         p.GetXmlReport(),
+		XMLHash:           p.GetXmlHash(),
+		Fingerprint:       p.GetFingerprint(),
+		Pattern:           p.GetPattern(),
+		Databases:         p.GetDatabases(),
+		VictimSPID:        p.GetVictimSpid(),
+		MaxWaitMs:         p.GetMaxWaitMs(),
+		ProcessCount:      p.GetProcessCount(),
+		ResourceCount:     p.GetResourceCount(),
+		QueryHashes:       p.GetQueryHashes(),
+		VictimQueryHashes: p.GetVictimQueryHashes(),
+		FrameQueryHashes:  p.GetFrameQueryHashes(),
 	}
 }

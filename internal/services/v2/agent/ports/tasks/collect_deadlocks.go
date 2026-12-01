@@ -53,14 +53,18 @@ func (c CollectDeadlocksTask) Interval() time.Duration {
 }
 
 func (c CollectDeadlocksTask) Run(ctx context.Context) error {
-	deadlocks, err := c.snapshotter.CollectDeadlocks(ctx, c.databases)
+	cursor, err := c.ingestorClient.GetDeadlockCursor(ctx, c.server)
+	if err != nil {
+		return fmt.Errorf("get deadlock cursor: %w", err)
+	}
+	deadlocks, nextCursor, err := c.snapshotter.CollectDeadlocks(ctx, c.databases, cursor)
 	if err != nil {
 		return fmt.Errorf("collect deadlocks: %w", err)
 	}
-	if len(deadlocks) == 0 {
+	if len(deadlocks) == 0 && nextCursor.Equal(cursor) {
 		return nil
 	}
-	if err := c.ingestorClient.SendDeadlocks(ctx, deadlocks, c.server); err != nil {
+	if err := c.ingestorClient.SendDeadlocks(ctx, deadlocks, c.server, &nextCursor); err != nil {
 		return fmt.Errorf("send deadlocks: %w", err)
 	}
 	return nil

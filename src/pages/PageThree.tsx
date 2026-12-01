@@ -438,6 +438,25 @@ const PageThree = () => {
     navigate(`${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams)}`);
   };
 
+  const handleOpenSnapshotSample = (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') => {
+    navigate(
+      `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
+        snapId,
+        sampleId,
+        tab: tab && tab !== 'overview' ? tab : null,
+      })}`
+    );
+  };
+
+  const handleOpenDeadlocks = (queryHash: string, deadlockId?: string) => {
+    navigate(
+      `${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams, {
+        queryHash: deadlockId ? null : queryHash || null,
+        deadlockId: deadlockId || null,
+      })}`
+    );
+  };
+
   const hasActiveFilters =
     selectedDatabases.length > 0 ||
     selectedIssues.length > 0 ||
@@ -677,6 +696,8 @@ const PageThree = () => {
               timeRange={timeRange}
               onOpenPlanAnalysis={handleOpenPlanAnalysis}
               onOpenSnapshots={handleOpenSnapshots}
+              onOpenSnapshotSample={handleOpenSnapshotSample}
+              onOpenDeadlocks={handleOpenDeadlocks}
             />
           </div>
         </Drawer>

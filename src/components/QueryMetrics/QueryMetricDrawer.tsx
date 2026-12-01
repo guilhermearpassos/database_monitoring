@@ -1,12 +1,26 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2, TimeRange } from '@grafana/data';
-import { Button, Card, Grid, useStyles2 } from '@grafana/ui';
-import { Activity, FileSearch } from 'lucide-react';
-import { getMetricIssueMeta, QueryMetricItem } from './types';
+import { FetchResponse, getBackendSrv } from '@grafana/runtime';
+import { Alert, Button, Card, Grid, LoadingPlaceholder, Tab, TabsBar, Tooltip, useStyles2 } from '@grafana/ui';
+import { Activity, Check, Copy, ExternalLink, FileSearch, ShieldAlert } from 'lucide-react';
+import { Observable } from 'rxjs';
+import {
+  getMetricIssueMeta,
+  groupPlansByShape,
+  QueryMetricItem,
+  QueryPlansResponse,
+  QueryPlanSummary,
+} from './types';
+import { DeadlockItem, DeadlocksResponse } from '../Deadlocks/types';
 import { QueryHistoryChart } from './QueryHistoryChart';
-import { formatDurationMs } from '../../utils/sqlHelpers';
+import { QueryPlansPanel } from './QueryPlansPanel';
+import { QuerySamplesPanel } from './QuerySamplesPanel';
+import { copyToClipboard, formatDurationMs } from '../../utils/sqlHelpers';
 import { SqlQueryCard } from '../SqlQueryCard';
+import { extractErrorMessage, resolveTimeRange } from '../../utils/urlState';
+
+type ProfileTab = 'plans' | 'waits' | 'samples' | 'deadlocks' | 'details';
 
 const getStyles = (theme: GrafanaTheme2) => ({
   headerActions: css`
@@ -22,7 +36,7 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   kpiGrid: css`
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
     gap: ${theme.spacing(1)};
     margin-bottom: ${theme.spacing(2)};
   `,
@@ -56,6 +70,47 @@ const getStyles = (theme: GrafanaTheme2) => ({
     background: ${theme.colors.background.secondary};
     font-size: ${theme.typography.bodySmall.fontSize};
   `,
+  tabBody: css`
+    margin-top: ${theme.spacing(2)};
+  `,
+  hashBadge: css`
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: ${theme.shape.radius.default};
+    border: 1px solid ${theme.colors.border.medium};
+    background: ${theme.colors.background.secondary};
+    font-family: ${theme.typography.fontFamilyMonospace};
+    font-size: 11px;
+    color: ${theme.colors.text.secondary};
+  `,
+  dlTable: css`
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    th {
+      text-align: left;
+      padding: 6px 8px;
+      font-size: 11px;
+      text-transform: uppercase;
+      color: ${theme.colors.text.secondary};
+      border-bottom: 1px solid ${theme.colors.border.weak};
+      white-space: nowrap;
+    }
+    td {
+      padding: 6px 8px;
+      border-bottom: 1px solid ${theme.colors.border.weak};
+      vertical-align: middle;
+    }
+  `,
+  dlCard: css`
+    background: ${theme.colors.background.secondary};
+    border: 1px solid ${theme.colors.border.weak};
+    border-radius: ${theme.shape.radius.default};
+    padding: ${theme.spacing(1.5)};
+    overflow-x: auto;
+  `,
 });
 
 export const QueryMetricDrawer: React.FC<{
@@ -64,13 +119,201 @@ export const QueryMetricDrawer: React.FC<{
   timeRange: TimeRange;
   onOpenPlanAnalysis: (item: QueryMetricItem) => void;
   onOpenSnapshots: (item: QueryMetricItem) => void;
-}> = ({ metric, server, timeRange, onOpenPlanAnalysis, onOpenSnapshots }) => {
+  onOpenSnapshotSample?: (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') => void;
+  onOpenDeadlocks?: (queryHash: string, deadlockId?: string) => void;
+}> = ({
+  metric,
+  server,
+  timeRange,
+  onOpenPlanAnalysis,
+  onOpenSnapshots,
+  onOpenSnapshotSample,
+  onOpenDeadlocks,
+}) => {
   const styles = useStyles2(getStyles);
+  const [activeTab, setActiveTab] = useState<ProfileTab>('details');
+  const [highlightedShapeKey, setHighlightedShapeKey] = useState<string | null>(null);
+  const [samplePlanFilter, setSamplePlanFilter] = useState<string>('');
+  const [copiedHash, setCopiedHash] = useState(false);
+
+  const resolvedRange = useMemo(() => resolveTimeRange(timeRange), [timeRange]);
+  const startIso = resolvedRange.from.toISOString();
+  const endIso = resolvedRange.to.toISOString();
+  const plansReqKey = server && metric.query_hash ? `${server}\0${metric.query_hash}\0${startIso}\0${endIso}` : '';
+
+  const [plansState, setPlansState] = useState<{
+    key: string;
+    plans: QueryPlanSummary[];
+    error: string | null;
+  }>({ key: '', plans: [], error: null });
+
+  useEffect(() => {
+    if (!plansReqKey) {
+      return;
+    }
+    let cancelled = false;
+    const params = new URLSearchParams({
+      server,
+      queryHash: metric.query_hash,
+      start: startIso,
+      end: endIso,
+    });
+    let sub: { unsubscribe: () => void } | undefined;
+    try {
+      const obs: Observable<FetchResponse<QueryPlansResponse>> = getBackendSrv().fetch({
+        url: `/api/plugins/guilhermearpassos-sqlsights-app/resources/queryPlans?${params.toString()}`,
+      });
+      sub = obs.subscribe({
+        next: (res) => {
+          if (!cancelled) {
+            setPlansState({ key: plansReqKey, plans: res.data?.plans || [], error: null });
+          }
+        },
+        error: (err) => {
+          if (!cancelled) {
+            setPlansState({
+              key: plansReqKey,
+              plans: [],
+              error: extractErrorMessage(err, 'Failed to load query plans'),
+            });
+          }
+        },
+      });
+    } catch (err) {
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setPlansState({
+            key: plansReqKey,
+            plans: [],
+            error: extractErrorMessage(err, 'Failed to load query plans'),
+          });
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+      sub?.unsubscribe();
+    };
+  }, [server, metric.query_hash, startIso, endIso, plansReqKey]);
+
+  const rawPlans = useMemo(
+    () => (plansReqKey && plansState.key === plansReqKey ? plansState.plans : []),
+    [plansReqKey, plansState]
+  );
+  const plansLoading = Boolean(plansReqKey) && plansState.key !== plansReqKey;
+  const plansError = plansReqKey && plansState.key === plansReqKey ? plansState.error : null;
+
+  const [deadlocksState, setDeadlocksState] = useState<{
+    key: string;
+    deadlocks: DeadlockItem[];
+    error: string | null;
+  }>({ key: '', deadlocks: [], error: null });
+
+  useEffect(() => {
+    if (!plansReqKey) {
+      return;
+    }
+    let cancelled = false;
+    const params = new URLSearchParams({
+      server,
+      queryHash: metric.query_hash,
+      start: startIso,
+      end: endIso,
+    });
+    let sub: { unsubscribe: () => void } | undefined;
+    try {
+      const obs: Observable<FetchResponse<DeadlocksResponse>> = getBackendSrv().fetch({
+        url: `/api/plugins/guilhermearpassos-sqlsights-app/resources/deadlocks?${params.toString()}`,
+      });
+      sub = obs.subscribe({
+        next: (res) => {
+          if (!cancelled) {
+            setDeadlocksState({ key: plansReqKey, deadlocks: res.data?.deadlocks || [], error: null });
+          }
+        },
+        error: (err) => {
+          if (!cancelled) {
+            setDeadlocksState({
+              key: plansReqKey,
+              deadlocks: [],
+              error: extractErrorMessage(err, 'Failed to load deadlocks'),
+            });
+          }
+        },
+      });
+    } catch (err) {
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setDeadlocksState({
+            key: plansReqKey,
+            deadlocks: [],
+            error: extractErrorMessage(err, 'Failed to load deadlocks'),
+          });
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+      sub?.unsubscribe();
+    };
+  }, [server, metric.query_hash, startIso, endIso, plansReqKey]);
+
+  const queryDeadlocks = useMemo(
+    () => (plansReqKey && deadlocksState.key === plansReqKey ? deadlocksState.deadlocks : []),
+    [plansReqKey, deadlocksState]
+  );
+  const victimDeadlockCount = useMemo(
+    () =>
+      queryDeadlocks.filter(
+        (dl) =>
+          (dl.victim_query_hashes ?? []).includes(metric.query_hash) ||
+          (dl.processes ?? []).some((p) => p.is_victim && p.query_hash === metric.query_hash)
+      ).length,
+    [queryDeadlocks, metric.query_hash]
+  );
+  const deadlocksLoading = Boolean(plansReqKey) && deadlocksState.key !== plansReqKey;
+  const deadlocksError = plansReqKey && deadlocksState.key === plansReqKey ? deadlocksState.error : null;
+
+  const shapes = useMemo(() => groupPlansByShape(rawPlans), [rawPlans]);
+
+  const { planColors, planLabels } = useMemo(() => {
+    const colors: Record<string, string> = {};
+    const labels: Record<string, string> = {};
+    for (const s of shapes) {
+      const id = s.queryPlanHash || s.representativeHandle || 'legacy';
+      const lbl = `${s.shortLabel} (${id})`;
+      colors[s.shapeKey] = s.color;
+      labels[s.shapeKey] = lbl;
+      if (s.queryPlanHash) {
+        colors[s.queryPlanHash] = s.color;
+        labels[s.queryPlanHash] = lbl;
+      }
+      for (const h of s.handles) {
+        if (h.plan_handle) {
+          colors[h.plan_handle] = s.color;
+          labels[h.plan_handle] = lbl;
+        }
+      }
+    }
+    return { planColors: colors, planLabels: labels };
+  }, [shapes]);
+
+  const handleHighlightShape = (shapeKey: string | null) => {
+    setHighlightedShapeKey(shapeKey);
+    if (!shapeKey) {
+      setSamplePlanFilter('');
+    } else {
+      const sh = shapes.find((s) => s.shapeKey === shapeKey);
+      if (sh?.representativeHandle) {
+        setSamplePlanFilter(sh.representativeHandle);
+      }
+    }
+  };
 
   return (
     <div>
       <div className={styles.headerActions}>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <Button size="sm" variant="secondary" fill="outline" onClick={() => onOpenPlanAnalysis(metric)}>
             <FileSearch size={13} />
             <span style={{ marginLeft: 6 }}>View in Plan Analysis</span>
@@ -80,6 +323,30 @@ export const QueryMetricDrawer: React.FC<{
             <span style={{ marginLeft: 6 }}>View Snapshots</span>
           </Button>
         </div>
+        {metric.query_hash && (
+          <div className={styles.hashBadge}>
+            <span>Query Hash:</span>
+            <Tooltip content={metric.query_hash}>
+              <strong style={{ color: 'inherit' }} title={metric.query_hash}>
+                {metric.query_hash}
+              </strong>
+            </Tooltip>
+            <Button
+              size="sm"
+              variant="secondary"
+              fill="text"
+              onClick={async () => {
+                if (await copyToClipboard(metric.query_hash)) {
+                  setCopiedHash(true);
+                  setTimeout(() => setCopiedHash(false), 1500);
+                }
+              }}
+              aria-label="Copy Query Hash"
+            >
+              {copiedHash ? <Check size={12} /> : <Copy size={12} />}
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className={styles.kpiGrid}>
@@ -110,9 +377,26 @@ export const QueryMetricDrawer: React.FC<{
           </div>
         </div>
         <div className={styles.kpiBox}>
-          <div className={styles.metaLabel}>Workload Share</div>
-          <div className={styles.metaValue}>
-            CPU {metric.cpu_share_pct.toFixed(1)}% · Reads {metric.reads_share_pct.toFixed(1)}%
+          <div className={styles.metaLabel}>Plan Shapes / Handles</div>
+          <div className={styles.metaValue} style={{ color: shapes.length > 1 ? '#ff9830' : undefined }}>
+            {plansLoading ? '...' : `${shapes.length} / ${rawPlans.length}`}
+          </div>
+        </div>
+        <div
+          className={styles.kpiBox}
+          style={{ cursor: queryDeadlocks.length > 0 ? 'pointer' : undefined }}
+          onClick={() => {
+            if (queryDeadlocks.length > 0) {
+              setActiveTab('deadlocks');
+            }
+          }}
+        >
+          <div className={styles.metaLabel}>Deadlocks (Victim / Total)</div>
+          <div
+            className={styles.metaValue}
+            style={{ color: victimDeadlockCount > 0 ? '#e02f44' : queryDeadlocks.length > 0 ? '#ff9830' : undefined }}
+          >
+            {deadlocksLoading ? '...' : `${victimDeadlockCount.toLocaleString()} / ${queryDeadlocks.length.toLocaleString()}`}
           </div>
         </div>
       </div>
@@ -146,69 +430,260 @@ export const QueryMetricDrawer: React.FC<{
               queryHash={metric.query_hash}
               timeRange={timeRange}
               initialMetric="duration_cpu"
-              height={260}
+              height={240}
+              splitByPlan={true}
+              highlightedPlanKey={highlightedShapeKey}
+              planColors={planColors}
+              planLabels={planLabels}
+              showThroughputStrip={true}
             />
           </Card.Description>
         </Card>
       </div>
 
-      <div className={styles.section}>
-        <SqlQueryCard sql={metric.text} heading="SQL Statement" />
-      </div>
+      <TabsBar>
+        <Tab
+          label="SQL & Resource Breakdown"
+          active={activeTab === 'details'}
+          onChangeTab={() => setActiveTab('details')}
+        />
+        <Tab
+          label={`Plans & Diff (${shapes.length})`}
+          active={activeTab === 'plans'}
+          onChangeTab={() => setActiveTab('plans')}
+        />
+        <Tab
+          label="Wait Events & Callers"
+          active={activeTab === 'waits'}
+          onChangeTab={() => setActiveTab('waits')}
+        />
+        <Tab
+          label="Active Samples & Traces"
+          active={activeTab === 'samples'}
+          onChangeTab={() => setActiveTab('samples')}
+        />
+        <Tab
+          label={`Deadlocks (${queryDeadlocks.length})`}
+          active={activeTab === 'deadlocks'}
+          onChangeTab={() => setActiveTab('deadlocks')}
+        />
+      </TabsBar>
 
-      <Card>
-        <Card.Heading>Resource &amp; Execution Breakdown</Card.Heading>
-        <Card.Description>
-          <Grid columns={3}>
-            <div>
-              <p className={styles.metaLabel}>Database</p>
-              <p className={styles.metaValue}>{metric.database || '-'}</p>
+      <div className={styles.tabBody}>
+        {activeTab === 'plans' && (
+          <QueryPlansPanel
+            server={server}
+            timeRange={timeRange}
+            rawPlans={rawPlans}
+            shapes={shapes}
+            loading={plansLoading}
+            error={plansError}
+            highlightedShapeKey={highlightedShapeKey}
+            onHighlightShape={handleHighlightShape}
+          />
+        )}
+
+        {activeTab === 'waits' && (
+          <QuerySamplesPanel
+            server={server}
+            queryHash={metric.query_hash}
+            timeRange={timeRange}
+            mode="waits_callers"
+            shapes={shapes}
+            filterPlanHandle={samplePlanFilter}
+            onFilterPlanHandle={setSamplePlanFilter}
+          />
+        )}
+
+        {activeTab === 'samples' && (
+          <QuerySamplesPanel
+            server={server}
+            queryHash={metric.query_hash}
+            timeRange={timeRange}
+            mode="samples"
+            shapes={shapes}
+            filterPlanHandle={samplePlanFilter}
+            onFilterPlanHandle={setSamplePlanFilter}
+            onOpenSnapshotSample={onOpenSnapshotSample}
+          />
+        )}
+
+        {activeTab === 'deadlocks' && (
+          <div>
+            {deadlocksLoading ? (
+              <LoadingPlaceholder text="Loading deadlocks involving this query..." />
+            ) : deadlocksError ? (
+              <Alert title="Failed to load deadlocks" severity="error">
+                {deadlocksError}
+              </Alert>
+            ) : queryDeadlocks.length === 0 ? (
+              <Alert title="No Deadlocks Recorded" severity="info">
+                No captured Error 1205 deadlocks in the selected time range reference this query hash.
+              </Alert>
+            ) : (
+              <div className={styles.dlCard}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    marginBottom: 10,
+                  }}
+                >
+                  <strong style={{ fontSize: 13 }}>
+                    Deadlocks Involving This Query ({queryDeadlocks.length})
+                  </strong>
+                  {onOpenDeadlocks && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      fill="outline"
+                      onClick={() => onOpenDeadlocks(metric.query_hash)}
+                    >
+                      <ShieldAlert size={12} />
+                      <span style={{ marginLeft: 5 }}>Filter in Deadlocks Explorer</span>
+                    </Button>
+                  )}
+                </div>
+                <table className={styles.dlTable}>
+                  <thead>
+                    <tr>
+                      <th>Timestamp</th>
+                      <th>Role</th>
+                      <th>Pattern</th>
+                      <th>Contested Objects</th>
+                      <th style={{ textAlign: 'right' }}>Max Wait</th>
+                      {onOpenDeadlocks && <th>Graph</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {queryDeadlocks.map((dl) => {
+                      const matchingProcs = (dl.processes ?? []).filter((p) => p.query_hash === metric.query_hash);
+                      const isVictim =
+                        (dl.victim_query_hashes ?? []).includes(metric.query_hash) ||
+                        matchingProcs.some((p) => p.is_victim);
+                      const isSurvivor = matchingProcs.some((p) => !p.is_victim);
+                      const roleLabel =
+                        isVictim && isSurvivor
+                          ? 'Victim & Survivor'
+                          : isVictim
+                            ? 'Victim (1205)'
+                            : isSurvivor
+                              ? 'Survivor'
+                              : 'Participant';
+                      const objects = Array.from(
+                        new Set(
+                          (dl.resources ?? [])
+                            .map((r) => r.short_object || r.object_name)
+                            .filter(Boolean)
+                        )
+                      ).slice(0, 3);
+                      return (
+                        <tr key={dl.id}>
+                          <td className={styles.metaValue} style={{ whiteSpace: 'nowrap' }}>
+                            {new Date(dl.timestamp).toLocaleString()}
+                          </td>
+                          <td
+                            className={styles.metaValue}
+                            style={{ color: isVictim ? '#e02f44' : undefined, whiteSpace: 'nowrap' }}
+                          >
+                            {roleLabel}
+                          </td>
+                          <td>{dl.diagnosis?.pattern_label || 'Deadlock'}</td>
+                          <td className={styles.metaValue}>{objects.join(', ') || '—'}</td>
+                          <td className={styles.metaValue} style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            {formatDurationMs(dl.max_wait_ms)}
+                          </td>
+                          {onOpenDeadlocks && (
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                fill="outline"
+                                onClick={() => onOpenDeadlocks(metric.query_hash, dl.id)}
+                              >
+                                <ExternalLink size={12} />
+                                <span style={{ marginLeft: 5 }}>View Graph</span>
+                              </Button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'details' && (
+          <div>
+            <div className={styles.section}>
+              <SqlQueryCard sql={metric.text} heading="SQL Statement" />
             </div>
-            <div>
-              <p className={styles.metaLabel}>Query Hash</p>
-              <p className={styles.metaValue}>{metric.query_hash}</p>
-            </div>
-            <div>
-              <p className={styles.metaLabel}>Last Executed</p>
-              <p className={styles.metaValue}>
-                {metric.last_execution_time ? new Date(metric.last_execution_time).toLocaleString() : '-'}
-              </p>
-            </div>
-            <div>
-              <p className={styles.metaLabel}>Total Logical / Physical Reads</p>
-              <p className={styles.metaValue}>
-                {metric.total_logical_reads.toLocaleString()} / {metric.total_physical_reads.toLocaleString()}
-              </p>
-            </div>
-            <div>
-              <p className={styles.metaLabel}>Total / Avg Logical Writes</p>
-              <p className={styles.metaValue}>
-                {metric.total_logical_writes.toLocaleString()} / {metric.avg_logical_writes.toFixed(1)}
-              </p>
-            </div>
-            <div>
-              <p className={styles.metaLabel}>Avg Rows / Avg DOP</p>
-              <p className={styles.metaValue}>
-                {metric.avg_rows.toFixed(1)} / {metric.avg_dop.toFixed(1)}
-              </p>
-            </div>
-            <div>
-              <p className={styles.metaLabel}>Avg Memory Grant (KB)</p>
-              <p className={styles.metaValue}>{metric.avg_grant_kb.toFixed(1)}</p>
-            </div>
-            <div>
-              <p className={styles.metaLabel}>Avg Used / Ideal Grant (KB)</p>
-              <p className={styles.metaValue}>
-                {metric.avg_used_grant_kb.toFixed(1)} / {metric.avg_ideal_grant_kb.toFixed(1)}
-              </p>
-            </div>
-            <div>
-              <p className={styles.metaLabel}>Memory Grant Waste</p>
-              <p className={styles.metaValue}>{metric.memory_grant_waste_pct.toFixed(1)}%</p>
-            </div>
-          </Grid>
-        </Card.Description>
-      </Card>
+
+            <Card>
+              <Card.Heading>Resource &amp; Execution Breakdown</Card.Heading>
+              <Card.Description>
+                <Grid columns={3}>
+                  <div>
+                    <p className={styles.metaLabel}>Database</p>
+                    <p className={styles.metaValue}>{metric.database || '-'}</p>
+                  </div>
+                  <div>
+                    <p className={styles.metaLabel}>Query Hash</p>
+                    <p className={styles.metaValue}>{metric.query_hash}</p>
+                  </div>
+                  <div>
+                    <p className={styles.metaLabel}>Workload Share</p>
+                    <p className={styles.metaValue}>
+                      CPU {metric.cpu_share_pct.toFixed(1)}% · Reads {metric.reads_share_pct.toFixed(1)}%
+                    </p>
+                  </div>
+                  <div>
+                    <p className={styles.metaLabel}>Last Executed</p>
+                    <p className={styles.metaValue}>
+                      {metric.last_execution_time ? new Date(metric.last_execution_time).toLocaleString() : '-'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className={styles.metaLabel}>Total Logical / Physical Reads</p>
+                    <p className={styles.metaValue}>
+                      {metric.total_logical_reads.toLocaleString()} / {metric.total_physical_reads.toLocaleString()}
+                    </p>
+                  </div>
+                  <div>
+                    <p className={styles.metaLabel}>Total / Avg Logical Writes</p>
+                    <p className={styles.metaValue}>
+                      {metric.total_logical_writes.toLocaleString()} / {metric.avg_logical_writes.toFixed(1)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className={styles.metaLabel}>Avg Rows / Avg DOP</p>
+                    <p className={styles.metaValue}>
+                      {metric.avg_rows.toFixed(1)} / {metric.avg_dop.toFixed(1)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className={styles.metaLabel}>Avg Memory Grant (KB)</p>
+                    <p className={styles.metaValue}>{metric.avg_grant_kb.toFixed(1)}</p>
+                  </div>
+                  <div>
+                    <p className={styles.metaLabel}>Avg Used / Ideal Grant (KB)</p>
+                    <p className={styles.metaValue}>
+                      {metric.avg_used_grant_kb.toFixed(1)} / {metric.avg_ideal_grant_kb.toFixed(1)} (
+                      {metric.memory_grant_waste_pct.toFixed(1)}% waste)
+                    </p>
+                  </div>
+                </Grid>
+              </Card.Description>
+            </Card>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

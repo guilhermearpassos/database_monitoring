@@ -82,13 +82,14 @@ func (x *ExecutionPlan) GetXmlPlan() string {
 }
 
 type ParsedExecutionPlan struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Plan          *ExecutionPlan         `protobuf:"bytes,1,opt,name=plan,proto3" json:"plan,omitempty"`
-	StatsUsage    []*StatisticsInfo      `protobuf:"bytes,2,rep,name=stats_usage,json=statsUsage,proto3" json:"stats_usage,omitempty"`
-	Warnings      []*PlanWarning         `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
-	Nodes         []*PlanNode            `protobuf:"bytes,4,rep,name=nodes,proto3" json:"nodes,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Plan           *ExecutionPlan         `protobuf:"bytes,1,opt,name=plan,proto3" json:"plan,omitempty"`
+	StatsUsage     []*StatisticsInfo      `protobuf:"bytes,2,rep,name=stats_usage,json=statsUsage,proto3" json:"stats_usage,omitempty"`
+	Warnings       []*PlanWarning         `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	Nodes          []*PlanNode            `protobuf:"bytes,4,rep,name=nodes,proto3" json:"nodes,omitempty"`
+	CompileContext *CompileContext        `protobuf:"bytes,5,opt,name=compile_context,json=compileContext,proto3" json:"compile_context,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ParsedExecutionPlan) Reset() {
@@ -149,6 +150,153 @@ func (x *ParsedExecutionPlan) GetNodes() []*PlanNode {
 	return nil
 }
 
+func (x *ParsedExecutionPlan) GetCompileContext() *CompileContext {
+	if x != nil {
+		return x.CompileContext
+	}
+	return nil
+}
+
+type CompileContext struct {
+	state                  protoimpl.MessageState              `protogen:"open.v1"`
+	QueryPlanHash          string                              `protobuf:"bytes,1,opt,name=query_plan_hash,json=queryPlanHash,proto3" json:"query_plan_hash,omitempty"`
+	OptimizationLevel      string                              `protobuf:"bytes,2,opt,name=optimization_level,json=optimizationLevel,proto3" json:"optimization_level,omitempty"`
+	EarlyAbortReason       string                              `protobuf:"bytes,3,opt,name=early_abort_reason,json=earlyAbortReason,proto3" json:"early_abort_reason,omitempty"`
+	CompileTimeMs          int64                               `protobuf:"varint,4,opt,name=compile_time_ms,json=compileTimeMs,proto3" json:"compile_time_ms,omitempty"`
+	CompileCpuMs           int64                               `protobuf:"varint,5,opt,name=compile_cpu_ms,json=compileCpuMs,proto3" json:"compile_cpu_ms,omitempty"`
+	CachedPlanSizeKb       int64                               `protobuf:"varint,6,opt,name=cached_plan_size_kb,json=cachedPlanSizeKb,proto3" json:"cached_plan_size_kb,omitempty"`
+	DegreeOfParallelism    int32                               `protobuf:"varint,7,opt,name=degree_of_parallelism,json=degreeOfParallelism,proto3" json:"degree_of_parallelism,omitempty"`
+	SerialDesiredMemoryKb  int64                               `protobuf:"varint,8,opt,name=serial_desired_memory_kb,json=serialDesiredMemoryKb,proto3" json:"serial_desired_memory_kb,omitempty"`
+	SerialRequiredMemoryKb int64                               `protobuf:"varint,9,opt,name=serial_required_memory_kb,json=serialRequiredMemoryKb,proto3" json:"serial_required_memory_kb,omitempty"`
+	GrantedMemoryKb        int64                               `protobuf:"varint,10,opt,name=granted_memory_kb,json=grantedMemoryKb,proto3" json:"granted_memory_kb,omitempty"`
+	MaxUsedMemoryKb        int64                               `protobuf:"varint,11,opt,name=max_used_memory_kb,json=maxUsedMemoryKb,proto3" json:"max_used_memory_kb,omitempty"`
+	SetOptions             map[string]bool                     `protobuf:"bytes,12,rep,name=set_options,json=setOptions,proto3" json:"set_options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	Parameters             []*CompileContext_CompiledParameter `protobuf:"bytes,13,rep,name=parameters,proto3" json:"parameters,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *CompileContext) Reset() {
+	*x = CompileContext{}
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompileContext) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompileContext) ProtoMessage() {}
+
+func (x *CompileContext) ProtoReflect() protoreflect.Message {
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompileContext.ProtoReflect.Descriptor instead.
+func (*CompileContext) Descriptor() ([]byte, []int) {
+	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *CompileContext) GetQueryPlanHash() string {
+	if x != nil {
+		return x.QueryPlanHash
+	}
+	return ""
+}
+
+func (x *CompileContext) GetOptimizationLevel() string {
+	if x != nil {
+		return x.OptimizationLevel
+	}
+	return ""
+}
+
+func (x *CompileContext) GetEarlyAbortReason() string {
+	if x != nil {
+		return x.EarlyAbortReason
+	}
+	return ""
+}
+
+func (x *CompileContext) GetCompileTimeMs() int64 {
+	if x != nil {
+		return x.CompileTimeMs
+	}
+	return 0
+}
+
+func (x *CompileContext) GetCompileCpuMs() int64 {
+	if x != nil {
+		return x.CompileCpuMs
+	}
+	return 0
+}
+
+func (x *CompileContext) GetCachedPlanSizeKb() int64 {
+	if x != nil {
+		return x.CachedPlanSizeKb
+	}
+	return 0
+}
+
+func (x *CompileContext) GetDegreeOfParallelism() int32 {
+	if x != nil {
+		return x.DegreeOfParallelism
+	}
+	return 0
+}
+
+func (x *CompileContext) GetSerialDesiredMemoryKb() int64 {
+	if x != nil {
+		return x.SerialDesiredMemoryKb
+	}
+	return 0
+}
+
+func (x *CompileContext) GetSerialRequiredMemoryKb() int64 {
+	if x != nil {
+		return x.SerialRequiredMemoryKb
+	}
+	return 0
+}
+
+func (x *CompileContext) GetGrantedMemoryKb() int64 {
+	if x != nil {
+		return x.GrantedMemoryKb
+	}
+	return 0
+}
+
+func (x *CompileContext) GetMaxUsedMemoryKb() int64 {
+	if x != nil {
+		return x.MaxUsedMemoryKb
+	}
+	return 0
+}
+
+func (x *CompileContext) GetSetOptions() map[string]bool {
+	if x != nil {
+		return x.SetOptions
+	}
+	return nil
+}
+
+func (x *CompileContext) GetParameters() []*CompileContext_CompiledParameter {
+	if x != nil {
+		return x.Parameters
+	}
+	return nil
+}
+
 type PlanNode struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -164,7 +312,7 @@ type PlanNode struct {
 
 func (x *PlanNode) Reset() {
 	*x = PlanNode{}
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[2]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -176,7 +324,7 @@ func (x *PlanNode) String() string {
 func (*PlanNode) ProtoMessage() {}
 
 func (x *PlanNode) ProtoReflect() protoreflect.Message {
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[2]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -189,7 +337,7 @@ func (x *PlanNode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanNode.ProtoReflect.Descriptor instead.
 func (*PlanNode) Descriptor() ([]byte, []int) {
-	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{2}
+	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *PlanNode) GetName() string {
@@ -254,7 +402,7 @@ type StatisticsInfo struct {
 
 func (x *StatisticsInfo) Reset() {
 	*x = StatisticsInfo{}
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[3]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -266,7 +414,7 @@ func (x *StatisticsInfo) String() string {
 func (*StatisticsInfo) ProtoMessage() {}
 
 func (x *StatisticsInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[3]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -279,7 +427,7 @@ func (x *StatisticsInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatisticsInfo.ProtoReflect.Descriptor instead.
 func (*StatisticsInfo) Descriptor() ([]byte, []int) {
-	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{3}
+	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *StatisticsInfo) GetLastUpdate() string {
@@ -330,7 +478,7 @@ type PlanWarning struct {
 
 func (x *PlanWarning) Reset() {
 	*x = PlanWarning{}
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[4]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -342,7 +490,7 @@ func (x *PlanWarning) String() string {
 func (*PlanWarning) ProtoMessage() {}
 
 func (x *PlanWarning) ProtoReflect() protoreflect.Message {
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[4]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -355,7 +503,7 @@ func (x *PlanWarning) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanWarning.ProtoReflect.Descriptor instead.
 func (*PlanWarning) Descriptor() ([]byte, []int) {
-	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{4}
+	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *PlanWarning) GetWarning() isPlanWarning_Warning {
@@ -399,6 +547,66 @@ func (*PlanWarning_Convert) isPlanWarning_Warning() {}
 
 func (*PlanWarning_MissingIndex) isPlanWarning_Warning() {}
 
+type CompileContext_CompiledParameter struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	CompiledValue string                 `protobuf:"bytes,2,opt,name=compiled_value,json=compiledValue,proto3" json:"compiled_value,omitempty"`
+	DataType      string                 `protobuf:"bytes,3,opt,name=data_type,json=dataType,proto3" json:"data_type,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompileContext_CompiledParameter) Reset() {
+	*x = CompileContext_CompiledParameter{}
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompileContext_CompiledParameter) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompileContext_CompiledParameter) ProtoMessage() {}
+
+func (x *CompileContext_CompiledParameter) ProtoReflect() protoreflect.Message {
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompileContext_CompiledParameter.ProtoReflect.Descriptor instead.
+func (*CompileContext_CompiledParameter) Descriptor() ([]byte, []int) {
+	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{2, 0}
+}
+
+func (x *CompileContext_CompiledParameter) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CompileContext_CompiledParameter) GetCompiledValue() string {
+	if x != nil {
+		return x.CompiledValue
+	}
+	return ""
+}
+
+func (x *CompileContext_CompiledParameter) GetDataType() string {
+	if x != nil {
+		return x.DataType
+	}
+	return ""
+}
+
 type PlanNode_Header struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PhysicalOp    string                 `protobuf:"bytes,1,opt,name=physical_op,json=physicalOp,proto3" json:"physical_op,omitempty"`
@@ -414,7 +622,7 @@ type PlanNode_Header struct {
 
 func (x *PlanNode_Header) Reset() {
 	*x = PlanNode_Header{}
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[5]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -426,7 +634,7 @@ func (x *PlanNode_Header) String() string {
 func (*PlanNode_Header) ProtoMessage() {}
 
 func (x *PlanNode_Header) ProtoReflect() protoreflect.Message {
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[5]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -439,7 +647,7 @@ func (x *PlanNode_Header) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanNode_Header.ProtoReflect.Descriptor instead.
 func (*PlanNode_Header) Descriptor() ([]byte, []int) {
-	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{2, 0}
+	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{3, 0}
 }
 
 func (x *PlanNode_Header) GetPhysicalOp() string {
@@ -522,7 +730,7 @@ type PlanNode_Details struct {
 
 func (x *PlanNode_Details) Reset() {
 	*x = PlanNode_Details{}
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[6]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -534,7 +742,7 @@ func (x *PlanNode_Details) String() string {
 func (*PlanNode_Details) ProtoMessage() {}
 
 func (x *PlanNode_Details) ProtoReflect() protoreflect.Message {
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[6]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -547,7 +755,7 @@ func (x *PlanNode_Details) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanNode_Details.ProtoReflect.Descriptor instead.
 func (*PlanNode_Details) Descriptor() ([]byte, []int) {
-	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{2, 1}
+	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{3, 1}
 }
 
 func (x *PlanNode_Details) GetNodeId() string {
@@ -721,7 +929,7 @@ type PlanWarning_PlanAffectingConvert struct {
 
 func (x *PlanWarning_PlanAffectingConvert) Reset() {
 	*x = PlanWarning_PlanAffectingConvert{}
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[7]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -733,7 +941,7 @@ func (x *PlanWarning_PlanAffectingConvert) String() string {
 func (*PlanWarning_PlanAffectingConvert) ProtoMessage() {}
 
 func (x *PlanWarning_PlanAffectingConvert) ProtoReflect() protoreflect.Message {
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[7]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -746,7 +954,7 @@ func (x *PlanWarning_PlanAffectingConvert) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanWarning_PlanAffectingConvert.ProtoReflect.Descriptor instead.
 func (*PlanWarning_PlanAffectingConvert) Descriptor() ([]byte, []int) {
-	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{4, 0}
+	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{5, 0}
 }
 
 func (x *PlanWarning_PlanAffectingConvert) GetConvertIssue() string {
@@ -778,7 +986,7 @@ type PlanWarning_MissingIndexWarning struct {
 
 func (x *PlanWarning_MissingIndexWarning) Reset() {
 	*x = PlanWarning_MissingIndexWarning{}
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[8]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -790,7 +998,7 @@ func (x *PlanWarning_MissingIndexWarning) String() string {
 func (*PlanWarning_MissingIndexWarning) ProtoMessage() {}
 
 func (x *PlanWarning_MissingIndexWarning) ProtoReflect() protoreflect.Message {
-	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[8]
+	mi := &file_database_monitoring_v1_execution_plan_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -803,7 +1011,7 @@ func (x *PlanWarning_MissingIndexWarning) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanWarning_MissingIndexWarning.ProtoReflect.Descriptor instead.
 func (*PlanWarning_MissingIndexWarning) Descriptor() ([]byte, []int) {
-	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{4, 1}
+	return file_database_monitoring_v1_execution_plan_proto_rawDescGZIP(), []int{5, 1}
 }
 
 func (x *PlanWarning_MissingIndexWarning) GetDatabase() string {
@@ -864,13 +1072,39 @@ const file_database_monitoring_v1_execution_plan_proto_rawDesc = "" +
 	"\vplan_handle\x18\x01 \x01(\tR\n" +
 	"planHandle\x12>\n" +
 	"\x06server\x18\x02 \x01(\v2&.database_monitoring.v1.ServerMetadataR\x06server\x12\x19\n" +
-	"\bxml_plan\x18\x03 \x01(\tR\axmlPlan\"\x92\x02\n" +
+	"\bxml_plan\x18\x03 \x01(\tR\axmlPlan\"\xe3\x02\n" +
 	"\x13ParsedExecutionPlan\x129\n" +
 	"\x04plan\x18\x01 \x01(\v2%.database_monitoring.v1.ExecutionPlanR\x04plan\x12G\n" +
 	"\vstats_usage\x18\x02 \x03(\v2&.database_monitoring.v1.StatisticsInfoR\n" +
 	"statsUsage\x12?\n" +
 	"\bwarnings\x18\x03 \x03(\v2#.database_monitoring.v1.PlanWarningR\bwarnings\x126\n" +
-	"\x05nodes\x18\x04 \x03(\v2 .database_monitoring.v1.PlanNodeR\x05nodes\"\xb1\n" +
+	"\x05nodes\x18\x04 \x03(\v2 .database_monitoring.v1.PlanNodeR\x05nodes\x12O\n" +
+	"\x0fcompile_context\x18\x05 \x01(\v2&.database_monitoring.v1.CompileContextR\x0ecompileContext\"\xf2\x06\n" +
+	"\x0eCompileContext\x12&\n" +
+	"\x0fquery_plan_hash\x18\x01 \x01(\tR\rqueryPlanHash\x12-\n" +
+	"\x12optimization_level\x18\x02 \x01(\tR\x11optimizationLevel\x12,\n" +
+	"\x12early_abort_reason\x18\x03 \x01(\tR\x10earlyAbortReason\x12&\n" +
+	"\x0fcompile_time_ms\x18\x04 \x01(\x03R\rcompileTimeMs\x12$\n" +
+	"\x0ecompile_cpu_ms\x18\x05 \x01(\x03R\fcompileCpuMs\x12-\n" +
+	"\x13cached_plan_size_kb\x18\x06 \x01(\x03R\x10cachedPlanSizeKb\x122\n" +
+	"\x15degree_of_parallelism\x18\a \x01(\x05R\x13degreeOfParallelism\x127\n" +
+	"\x18serial_desired_memory_kb\x18\b \x01(\x03R\x15serialDesiredMemoryKb\x129\n" +
+	"\x19serial_required_memory_kb\x18\t \x01(\x03R\x16serialRequiredMemoryKb\x12*\n" +
+	"\x11granted_memory_kb\x18\n" +
+	" \x01(\x03R\x0fgrantedMemoryKb\x12+\n" +
+	"\x12max_used_memory_kb\x18\v \x01(\x03R\x0fmaxUsedMemoryKb\x12W\n" +
+	"\vset_options\x18\f \x03(\v26.database_monitoring.v1.CompileContext.SetOptionsEntryR\n" +
+	"setOptions\x12X\n" +
+	"\n" +
+	"parameters\x18\r \x03(\v28.database_monitoring.v1.CompileContext.CompiledParameterR\n" +
+	"parameters\x1ak\n" +
+	"\x11CompiledParameter\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12%\n" +
+	"\x0ecompiled_value\x18\x02 \x01(\tR\rcompiledValue\x12\x1b\n" +
+	"\tdata_type\x18\x03 \x01(\tR\bdataType\x1a=\n" +
+	"\x0fSetOptionsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"\xb1\n" +
 	"\n" +
 	"\bPlanNode\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12%\n" +
@@ -957,35 +1191,41 @@ func file_database_monitoring_v1_execution_plan_proto_rawDescGZIP() []byte {
 	return file_database_monitoring_v1_execution_plan_proto_rawDescData
 }
 
-var file_database_monitoring_v1_execution_plan_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_database_monitoring_v1_execution_plan_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_database_monitoring_v1_execution_plan_proto_goTypes = []any{
 	(*ExecutionPlan)(nil),                    // 0: database_monitoring.v1.ExecutionPlan
 	(*ParsedExecutionPlan)(nil),              // 1: database_monitoring.v1.ParsedExecutionPlan
-	(*PlanNode)(nil),                         // 2: database_monitoring.v1.PlanNode
-	(*StatisticsInfo)(nil),                   // 3: database_monitoring.v1.StatisticsInfo
-	(*PlanWarning)(nil),                      // 4: database_monitoring.v1.PlanWarning
-	(*PlanNode_Header)(nil),                  // 5: database_monitoring.v1.PlanNode.Header
-	(*PlanNode_Details)(nil),                 // 6: database_monitoring.v1.PlanNode.Details
-	(*PlanWarning_PlanAffectingConvert)(nil), // 7: database_monitoring.v1.PlanWarning.PlanAffectingConvert
-	(*PlanWarning_MissingIndexWarning)(nil),  // 8: database_monitoring.v1.PlanWarning.MissingIndexWarning
-	(*ServerMetadata)(nil),                   // 9: database_monitoring.v1.ServerMetadata
+	(*CompileContext)(nil),                   // 2: database_monitoring.v1.CompileContext
+	(*PlanNode)(nil),                         // 3: database_monitoring.v1.PlanNode
+	(*StatisticsInfo)(nil),                   // 4: database_monitoring.v1.StatisticsInfo
+	(*PlanWarning)(nil),                      // 5: database_monitoring.v1.PlanWarning
+	(*CompileContext_CompiledParameter)(nil), // 6: database_monitoring.v1.CompileContext.CompiledParameter
+	nil,                                      // 7: database_monitoring.v1.CompileContext.SetOptionsEntry
+	(*PlanNode_Header)(nil),                  // 8: database_monitoring.v1.PlanNode.Header
+	(*PlanNode_Details)(nil),                 // 9: database_monitoring.v1.PlanNode.Details
+	(*PlanWarning_PlanAffectingConvert)(nil), // 10: database_monitoring.v1.PlanWarning.PlanAffectingConvert
+	(*PlanWarning_MissingIndexWarning)(nil),  // 11: database_monitoring.v1.PlanWarning.MissingIndexWarning
+	(*ServerMetadata)(nil),                   // 12: database_monitoring.v1.ServerMetadata
 }
 var file_database_monitoring_v1_execution_plan_proto_depIdxs = []int32{
-	9,  // 0: database_monitoring.v1.ExecutionPlan.server:type_name -> database_monitoring.v1.ServerMetadata
+	12, // 0: database_monitoring.v1.ExecutionPlan.server:type_name -> database_monitoring.v1.ServerMetadata
 	0,  // 1: database_monitoring.v1.ParsedExecutionPlan.plan:type_name -> database_monitoring.v1.ExecutionPlan
-	3,  // 2: database_monitoring.v1.ParsedExecutionPlan.stats_usage:type_name -> database_monitoring.v1.StatisticsInfo
-	4,  // 3: database_monitoring.v1.ParsedExecutionPlan.warnings:type_name -> database_monitoring.v1.PlanWarning
-	2,  // 4: database_monitoring.v1.ParsedExecutionPlan.nodes:type_name -> database_monitoring.v1.PlanNode
-	5,  // 5: database_monitoring.v1.PlanNode.header:type_name -> database_monitoring.v1.PlanNode.Header
-	2,  // 6: database_monitoring.v1.PlanNode.nodes:type_name -> database_monitoring.v1.PlanNode
-	6,  // 7: database_monitoring.v1.PlanNode.details:type_name -> database_monitoring.v1.PlanNode.Details
-	7,  // 8: database_monitoring.v1.PlanWarning.convert:type_name -> database_monitoring.v1.PlanWarning.PlanAffectingConvert
-	8,  // 9: database_monitoring.v1.PlanWarning.missing_index:type_name -> database_monitoring.v1.PlanWarning.MissingIndexWarning
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	4,  // 2: database_monitoring.v1.ParsedExecutionPlan.stats_usage:type_name -> database_monitoring.v1.StatisticsInfo
+	5,  // 3: database_monitoring.v1.ParsedExecutionPlan.warnings:type_name -> database_monitoring.v1.PlanWarning
+	3,  // 4: database_monitoring.v1.ParsedExecutionPlan.nodes:type_name -> database_monitoring.v1.PlanNode
+	2,  // 5: database_monitoring.v1.ParsedExecutionPlan.compile_context:type_name -> database_monitoring.v1.CompileContext
+	7,  // 6: database_monitoring.v1.CompileContext.set_options:type_name -> database_monitoring.v1.CompileContext.SetOptionsEntry
+	6,  // 7: database_monitoring.v1.CompileContext.parameters:type_name -> database_monitoring.v1.CompileContext.CompiledParameter
+	8,  // 8: database_monitoring.v1.PlanNode.header:type_name -> database_monitoring.v1.PlanNode.Header
+	3,  // 9: database_monitoring.v1.PlanNode.nodes:type_name -> database_monitoring.v1.PlanNode
+	9,  // 10: database_monitoring.v1.PlanNode.details:type_name -> database_monitoring.v1.PlanNode.Details
+	10, // 11: database_monitoring.v1.PlanWarning.convert:type_name -> database_monitoring.v1.PlanWarning.PlanAffectingConvert
+	11, // 12: database_monitoring.v1.PlanWarning.missing_index:type_name -> database_monitoring.v1.PlanWarning.MissingIndexWarning
+	13, // [13:13] is the sub-list for method output_type
+	13, // [13:13] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_database_monitoring_v1_execution_plan_proto_init() }
@@ -994,7 +1234,7 @@ func file_database_monitoring_v1_execution_plan_proto_init() {
 		return
 	}
 	file_database_monitoring_v1_snapshot_proto_init()
-	file_database_monitoring_v1_execution_plan_proto_msgTypes[4].OneofWrappers = []any{
+	file_database_monitoring_v1_execution_plan_proto_msgTypes[5].OneofWrappers = []any{
 		(*PlanWarning_Convert)(nil),
 		(*PlanWarning_MissingIndex)(nil),
 	}
@@ -1004,7 +1244,7 @@ func file_database_monitoring_v1_execution_plan_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_database_monitoring_v1_execution_plan_proto_rawDesc), len(file_database_monitoring_v1_execution_plan_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

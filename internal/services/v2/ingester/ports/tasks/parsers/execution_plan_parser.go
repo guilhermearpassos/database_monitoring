@@ -31,12 +31,27 @@ type Statements struct {
 
 // StmtSimple represents a simple SQL statement
 type StmtSimple struct {
-	StatementText        string     `xml:"StatementText,attr"`
-	StatementId          string     `xml:"StatementId,attr"`
-	StatementType        string     `xml:"StatementType,attr"`
-	StatementSubTreeCost float64    `xml:"StatementSubTreeCost,attr"`
-	StatementEstRows     float64    `xml:"StatementEstRows,attr"`
-	QueryPlan            *QueryPlan `xml:"QueryPlan"` // Pointer because not all statements have query plans
+	StatementText                 string               `xml:"StatementText,attr"`
+	StatementId                   string               `xml:"StatementId,attr"`
+	StatementType                 string               `xml:"StatementType,attr"`
+	StatementSubTreeCost          float64              `xml:"StatementSubTreeCost,attr"`
+	StatementEstRows              float64              `xml:"StatementEstRows,attr"`
+	QueryPlanHash                 string               `xml:"QueryPlanHash,attr"`
+	StatementOptmLevel            string               `xml:"StatementOptmLevel,attr"`
+	StatementOptmEarlyAbortReason string               `xml:"StatementOptmEarlyAbortReason,attr"`
+	StatementSetOptions           *StatementSetOptions `xml:"StatementSetOptions"`
+	QueryPlan                     *QueryPlan           `xml:"QueryPlan"` // Pointer because not all statements have query plans
+}
+
+// StatementSetOptions captures session SET options active at plan compile time.
+type StatementSetOptions struct {
+	AnsiNulls            string `xml:"ANSI_NULLS,attr"`
+	AnsiPadding          string `xml:"ANSI_PADDING,attr"`
+	AnsiWarnings         string `xml:"ANSI_WARNINGS,attr"`
+	ArithAbort           string `xml:"ARITHABORT,attr"`
+	ConcatNullYieldsNull string `xml:"CONCAT_NULL_YIELDS_NULL,attr"`
+	NumericRoundAbort    string `xml:"NUMERIC_ROUNDABORT,attr"`
+	QuotedIdentifier     string `xml:"QUOTED_IDENTIFIER,attr"`
 }
 
 // StmtCond represents a conditional statement (like while loops, if statements)
@@ -67,12 +82,33 @@ type Else struct {
 
 // QueryPlan contains the actual execution plan
 type QueryPlan struct {
+	DegreeOfParallelism  int32                  `xml:"DegreeOfParallelism,attr"`
+	CachedPlanSize       int64                  `xml:"CachedPlanSize,attr"`
+	CompileTime          int64                  `xml:"CompileTime,attr"`
+	CompileCPU           int64                  `xml:"CompileCPU,attr"`
+	MemoryGrantInfo      *MemoryGrantInfo       `xml:"MemoryGrantInfo"`
+	ParameterList        []CompiledParamRef     `xml:"ParameterList>ColumnReference"`
 	RelOp                RelOp                  `xml:"RelOp"`
 	PlanAffectingConvert []PlanAffectingConvert `xml:"Warnings>PlanAffectingConvert"`
 	MissingIndexes       *MissingIndexes        `xml:"MissingIndexes"`
 	OptimizerStatsUsage  struct {
 		StatisticsInfo []StatisticsInfo `xml:"StatisticsInfo"`
 	} `xml:"OptimizerStatsUsage"`
+}
+
+// MemoryGrantInfo captures memory grant estimates and usage from Showplan XML.
+type MemoryGrantInfo struct {
+	SerialRequiredMemory int64 `xml:"SerialRequiredMemory,attr"`
+	SerialDesiredMemory  int64 `xml:"SerialDesiredMemory,attr"`
+	GrantedMemory        int64 `xml:"GrantedMemory,attr"`
+	MaxUsedMemory        int64 `xml:"MaxUsedMemory,attr"`
+}
+
+// CompiledParamRef captures compile-time sniffed parameter values from <ParameterList>.
+type CompiledParamRef struct {
+	Column                 string `xml:"Column,attr"`
+	ParameterDataType      string `xml:"ParameterDataType,attr"`
+	ParameterCompiledValue string `xml:"ParameterCompiledValue,attr"`
 }
 
 type PlanAffectingConvert struct {
@@ -580,6 +616,7 @@ func PlanToProto(handle string, server common_domain.ServerMeta, plan *ParsedExe
 
 		}
 	}
+	compileCtx := extractCompileContext(plan)
 	return &dbmv1.ParsedExecutionPlan{
 		Plan: &dbmv1.ExecutionPlan{
 			PlanHandle: handle,
@@ -589,10 +626,92 @@ func PlanToProto(handle string, server common_domain.ServerMeta, plan *ParsedExe
 			},
 			XmlPlan: plan.Raw,
 		},
-		StatsUsage: stats,
-		Warnings:   warnings,
-		Nodes:      nodes,
+		StatsUsage:     stats,
+		Warnings:       warnings,
+		Nodes:          nodes,
+		CompileContext: compileCtx,
 	}, nil
+}
+
+func extractCompileContext(plan *ParsedExecutionPlan) *dbmv1.CompileContext {
+	if plan == nil {
+		return nil
+	}
+	var bestStmt *StmtSimple
+	for bi := range plan.Batches {
+		stmts := CollectAllStatements(plan.Batches[bi].Statements)
+		for si := range stmts {
+			s := stmts[si]
+			if s.QueryPlan == nil {
+				continue
+			}
+			if bestStmt == nil || s.StatementSubTreeCost > bestStmt.StatementSubTreeCost {
+				copyStmt := s
+				bestStmt = &copyStmt
+			}
+		}
+	}
+	if bestStmt == nil {
+		return nil
+	}
+	qp := bestStmt.QueryPlan
+	ctx := &dbmv1.CompileContext{
+		QueryPlanHash:       common_domain.NormalizePlanHash(bestStmt.QueryPlanHash),
+		OptimizationLevel:   strings.TrimSpace(bestStmt.StatementOptmLevel),
+		EarlyAbortReason:    strings.TrimSpace(bestStmt.StatementOptmEarlyAbortReason),
+		CompileTimeMs:       qp.CompileTime,
+		CompileCpuMs:        qp.CompileCPU,
+		CachedPlanSizeKb:    qp.CachedPlanSize,
+		DegreeOfParallelism: qp.DegreeOfParallelism,
+	}
+	if qp.MemoryGrantInfo != nil {
+		ctx.SerialRequiredMemoryKb = qp.MemoryGrantInfo.SerialRequiredMemory
+		ctx.SerialDesiredMemoryKb = qp.MemoryGrantInfo.SerialDesiredMemory
+		ctx.GrantedMemoryKb = qp.MemoryGrantInfo.GrantedMemory
+		ctx.MaxUsedMemoryKb = qp.MemoryGrantInfo.MaxUsedMemory
+	}
+	if so := bestStmt.StatementSetOptions; so != nil {
+		opts := make(map[string]bool, 7)
+		addOpt := func(name, raw string) {
+			if strings.TrimSpace(raw) != "" {
+				opts[name] = parseBoolAttr(raw)
+			}
+		}
+		addOpt("ANSI_NULLS", so.AnsiNulls)
+		addOpt("ANSI_PADDING", so.AnsiPadding)
+		addOpt("ANSI_WARNINGS", so.AnsiWarnings)
+		addOpt("ARITHABORT", so.ArithAbort)
+		addOpt("CONCAT_NULL_YIELDS_NULL", so.ConcatNullYieldsNull)
+		addOpt("NUMERIC_ROUNDABORT", so.NumericRoundAbort)
+		addOpt("QUOTED_IDENTIFIER", so.QuotedIdentifier)
+		if len(opts) > 0 {
+			ctx.SetOptions = opts
+		}
+	}
+	if len(qp.ParameterList) > 0 {
+		params := make([]*dbmv1.CompileContext_CompiledParameter, 0, len(qp.ParameterList))
+		for _, p := range qp.ParameterList {
+			name := strings.TrimSpace(p.Column)
+			if name == "" {
+				continue
+			}
+			params = append(params, &dbmv1.CompileContext_CompiledParameter{
+				Name:          name,
+				CompiledValue: strings.TrimSpace(p.ParameterCompiledValue),
+				DataType:      strings.TrimSpace(p.ParameterDataType),
+			})
+		}
+		if len(params) > 0 {
+			ctx.Parameters = params
+		}
+	}
+	if ctx.QueryPlanHash == "" && ctx.OptimizationLevel == "" && ctx.EarlyAbortReason == "" &&
+		ctx.CompileTimeMs == 0 && ctx.CachedPlanSizeKb == 0 && ctx.DegreeOfParallelism == 0 &&
+		ctx.SerialDesiredMemoryKb == 0 && ctx.GrantedMemoryKb == 0 &&
+		len(ctx.SetOptions) == 0 && len(ctx.Parameters) == 0 {
+		return nil
+	}
+	return ctx
 }
 func cleanSQLIdent(s string) string {
 	s = strings.TrimSpace(s)

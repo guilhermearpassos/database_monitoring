@@ -4,6 +4,8 @@ import "time"
 
 type QueryMetric struct {
 	QueryHash         string
+	QueryPlanHash     string
+	PlanHandle        string
 	Text              string
 	Database          DataBaseMetadata
 	LastExecutionTime time.Time

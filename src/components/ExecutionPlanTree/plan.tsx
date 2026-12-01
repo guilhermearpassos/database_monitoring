@@ -4,11 +4,34 @@ import { Button, useStyles2, useTheme2 } from '@grafana/ui';
 import { ExpandSignal, getStyles, PlanNode, PlanNodeComponent } from './planNode';
 import { buildMissingIndexDDL, copyToClipboard, downloadTextFile } from '../../utils/sqlHelpers';
 
+export interface CompiledParameter {
+  name: string;
+  compiled_value: string;
+  data_type: string;
+}
+
+export interface CompileContext {
+  query_plan_hash?: string;
+  optimization_level?: string;
+  early_abort_reason?: string;
+  compile_time_ms?: number;
+  compile_cpu_ms?: number;
+  cached_plan_size_kb?: number;
+  degree_of_parallelism?: number;
+  serial_desired_memory_kb?: number;
+  serial_required_memory_kb?: number;
+  granted_memory_kb?: number;
+  max_used_memory_kb?: number;
+  set_options?: Record<string, boolean>;
+  parameters?: CompiledParameter[];
+}
+
 export interface ParsedExecutionPlan {
   plan: ExecutionPlan;
   stats_usage: StatisticsInfo[];
   warnings: PlanWarning[];
   nodes: PlanNode[];
+  compile_context?: CompileContext;
 }
 
 export interface PlanAffectingConvert {

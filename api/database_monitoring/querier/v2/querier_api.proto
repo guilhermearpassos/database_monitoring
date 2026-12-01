@@ -1,6 +1,6 @@
 syntax = "proto3";
 package database_monitoring.v2;
-option go_package = "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/v2/querier;querierv2";
+option go_package = "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/querier/v2;querierv2";
 
 import "google/protobuf/timestamp.proto";
 import "database_monitoring/v1/sample.proto";        // QuerySample
@@ -17,6 +17,9 @@ service QuerierAPI {
   rpc GetQueryMetricsTimeSeries(GetQueryMetricsTimeSeriesRequest) returns (GetQueryMetricsTimeSeriesResponse);
   rpc ListPlansWithIssues(ListPlansWithIssuesRequest) returns (ListPlansWithIssuesResponse);
   rpc ListDeadlocks(ListDeadlocksRequest) returns (ListDeadlocksResponse);
+  rpc ListQueryPlans(ListQueryPlansRequest) returns (ListQueryPlansResponse);
+  rpc GetParsedExecutionPlan(GetParsedExecutionPlanRequest) returns (GetParsedExecutionPlanResponse);
+  rpc ListQuerySamplesByHash(ListQuerySamplesByHashRequest) returns (ListQuerySamplesByHashResponse);
 }
 message GetQueryMetricsTimeSeriesRequest{
   google.protobuf.Timestamp start = 1;
@@ -24,9 +27,85 @@ message GetQueryMetricsTimeSeriesRequest{
   string host = 3;
   string sql_handle = 4;
   string interval = 5;
+  bool split_by_plan = 6;
 }
 message GetQueryMetricsTimeSeriesResponse{
   repeated database_monitoring.v1.QueryMetric metrics = 1;
+}
+
+message ListQueryPlansRequest {
+  google.protobuf.Timestamp start = 1;
+  google.protobuf.Timestamp end = 2;
+  string host = 3;
+  string query_hash = 4;
+}
+
+message QueryPlanSummary {
+  string plan_handle = 1;
+  string query_plan_hash = 2;
+  google.protobuf.Timestamp first_seen = 3;
+  google.protobuf.Timestamp last_seen = 4;
+  int64 sample_count = 5;
+  bool has_xml = 6;
+  bool analyzed = 7;
+  int32 missing_indexes = 8;
+  int32 implicit_conversions = 9;
+  int32 large_table_scans = 10;
+  bool has_problems = 11;
+  int64 execution_count = 12;
+  int64 total_worker_time = 13;
+  int64 total_elapsed_time = 14;
+  int64 total_logical_reads = 15;
+  int64 total_spills = 16;
+  int64 total_grant_kb = 17;
+  int64 total_used_grant_kb = 18;
+  int64 total_dop = 19;
+}
+
+message ListQueryPlansResponse {
+  repeated QueryPlanSummary plans = 1;
+}
+
+message GetParsedExecutionPlanRequest {
+  string host = 1;
+  string plan_handle = 2;
+  bool include_raw_xml = 3;
+}
+
+message GetParsedExecutionPlanResponse {
+  database_monitoring.v1.ParsedExecutionPlan parsed_plan = 1;
+}
+
+message ListQuerySamplesByHashRequest {
+  google.protobuf.Timestamp start = 1;
+  google.protobuf.Timestamp end = 2;
+  string host = 3;
+  string query_hash = 4;
+  string plan_handle = 5;
+  int32 limit = 6;
+}
+
+message QueryWaitEventStat {
+  string wait_type = 1;
+  int64 sample_count = 2;
+  int64 total_wait_ms = 3;
+}
+
+message QueryCallerStat {
+  string program_name = 1;
+  string login_name = 2;
+  string host_name = 3;
+  string database_name = 4;
+  repeated string plan_handles = 5;
+  int64 sample_count = 6;
+  int64 total_elapsed_ms = 7;
+}
+
+message ListQuerySamplesByHashResponse {
+  repeated database_monitoring.v1.QuerySample samples = 1;
+  repeated QueryWaitEventStat wait_events = 2;
+  repeated QueryCallerStat callers = 3;
+  int64 total_samples = 4;
 }
 
 message ListPlansWithIssuesRequest {

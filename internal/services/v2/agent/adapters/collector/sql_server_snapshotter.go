@@ -41,20 +41,12 @@ type queryCounterState struct {
 	lastSeen time.Time
 }
 
-type deadlockCursorState struct {
-	fileName   string
-	fileOffset int64
-	lastTime   time.Time
-}
-
 type SqlServerSnapshotter struct {
 	db                *sqlx.DB
 	Server            common_domain.ServerMeta
 	tracer            trace.Tracer
 	metricsMu         *sync.Mutex
 	lastQueryCounters map[string]queryCounterState
-	deadlocksMu       *sync.Mutex
-	deadlockCursor    *deadlockCursorState
 	waitResolver      *WaitResourceResolver
 	lockMetrics       *LockMetricsRecorder
 }
@@ -68,8 +60,6 @@ func NewSqlServerSnapshotter(db *sqlx.DB, server common_domain.ServerMeta) *SqlS
 		lastQueryCounters: make(map[string]queryCounterState),
 		waitResolver:      NewWaitResourceResolver(sqlServerLockMetadataLookup{db: db}),
 		lockMetrics:       defaultLockMetrics,
-		deadlocksMu:       &sync.Mutex{},
-		deadlockCursor:    &deadlockCursorState{},
 	}
 }
 
@@ -684,12 +674,8 @@ func (s SqlServerSnapshotter) FetchExecutionPlans(ctx context.Context, handles [
 		raw     []byte
 	}
 	seen := make(map[string]struct{}, len(handles))
-	validHandles := make([]validHandle, 0, min(len(handles), maxPlansPerFetch))
-	rawHandles := make([][]byte, 0, min(len(handles), maxPlansPerFetch))
+	validHandles := make([]validHandle, 0, len(handles))
 	for _, handle := range handles {
-		if len(validHandles) >= maxPlansPerFetch {
-			break
-		}
 		if handle == "" {
 			continue
 		}
@@ -702,59 +688,70 @@ func (s SqlServerSnapshotter) FetchExecutionPlans(ctx context.Context, handles [
 		}
 		seen[handle] = struct{}{}
 		validHandles = append(validHandles, validHandle{encoded: handle, raw: decoded})
-		rawHandles = append(rawHandles, decoded)
 	}
-	if len(rawHandles) == 0 {
+	if len(validHandles) == 0 {
 		return &collector.ExecPlanChunk{Server: s.Server}, nil
 	}
 	span.SetAttributes(
 		attribute.Int("requested_handles", len(handles)),
-		attribute.Int("valid_handles", len(rawHandles)),
+		attribute.Int("valid_handles", len(validHandles)),
 	)
 
-	ret, err3 := s.batchFetchPlanHandles(ctx, s.db, rawHandles, s.Server)
-	if err3 != nil {
-		span.RecordError(err3)
-		fbCtx, fbSpan := s.tracer.Start(ctx, "fallbackFetchPlanHandles")
-		ret = make(map[string]*common_domain.ExecutionPlan)
-		// Fallback to 1-by-1 strategy if OPENJSON is unavailable (e.g. compat level < 130) or a single invalid handle broke the batch.
-		for _, h := range validHandles {
-			query, queryArgs := withTraceContext(fbCtx, "select query_plan from sys.dm_exec_text_query_plan(?, 0, -1) OPTION (MAXDOP 1)", h.raw)
-			row := s.db.QueryRowContext(fbCtx, query, queryArgs...)
-			if err := row.Err(); err != nil {
-				if isInvalidPlanHandleErr(err) {
-					fbSpan.RecordError(err)
-					continue
-				}
-				fbSpan.RecordError(err)
-				fbSpan.End()
-				return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, fmt.Errorf("fetch plan handle - %w", err)
-			}
-			var queryPlan *string
-			if err := row.Scan(&queryPlan); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					continue
-				}
-				if isInvalidPlanHandleErr(err) {
-					fbSpan.RecordError(err)
-					continue
-				}
-				fbSpan.RecordError(err)
-				fbSpan.End()
-				return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, fmt.Errorf("fetch plan handle scan - %w", err)
-			}
-			if queryPlan == nil {
-				continue
-			}
-			ret[h.encoded] = &common_domain.ExecutionPlan{
-				PlanHandle: h.encoded,
-				XmlData:    *queryPlan,
-				Server:     s.Server,
-			}
+	ret := make(map[string]*common_domain.ExecutionPlan, len(validHandles))
+
+	for chunk := range slices.Chunk(validHandles, maxPlansPerFetch) {
+		rawChunk := make([][]byte, len(chunk))
+		for i, h := range chunk {
+			rawChunk[i] = h.raw
 		}
-		fbSpan.SetAttributes(attribute.Int("fetched_plans", len(ret)))
-		fbSpan.End()
+		chunkRes, err3 := s.batchFetchPlanHandles(ctx, s.db, rawChunk, s.Server)
+		if err3 != nil {
+			span.RecordError(err3)
+			fbCtx, fbSpan := s.tracer.Start(ctx, "fallbackFetchPlanHandles")
+			chunkRes = make(map[string]*common_domain.ExecutionPlan)
+			// Fallback to 1-by-1 strategy if OPENJSON is unavailable (e.g. compat level < 130) or a single invalid handle broke the batch.
+			for _, h := range chunk {
+				query, queryArgs := withTraceContext(fbCtx, "select query_plan from sys.dm_exec_text_query_plan(?, 0, -1) OPTION (MAXDOP 1)", h.raw)
+				row := s.db.QueryRowContext(fbCtx, query, queryArgs...)
+				if err := row.Err(); err != nil {
+					if isInvalidPlanHandleErr(err) {
+						fbSpan.RecordError(err)
+						continue
+					}
+					fbSpan.RecordError(err)
+					fbSpan.End()
+					return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, fmt.Errorf("fetch plan handle - %w", err)
+				}
+				var queryPlan *string
+				if err := row.Scan(&queryPlan); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						continue
+					}
+					if isInvalidPlanHandleErr(err) {
+						fbSpan.RecordError(err)
+						continue
+					}
+					fbSpan.RecordError(err)
+					fbSpan.End()
+					return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, fmt.Errorf("fetch plan handle scan - %w", err)
+				}
+				if queryPlan == nil || *queryPlan == "" {
+					continue
+				}
+				chunkRes[h.encoded] = &common_domain.ExecutionPlan{
+					PlanHandle: h.encoded,
+					XmlData:    *queryPlan,
+					Server:     s.Server,
+				}
+			}
+			fbSpan.SetAttributes(attribute.Int("fetched_plans", len(chunkRes)))
+			fbSpan.End()
+		}
+		for k, v := range chunkRes {
+			ret[k] = v
+		}
 	}
+
 	span.SetAttributes(attribute.Int("fetched_plans", len(ret)))
 	return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, nil
 }
@@ -857,6 +854,8 @@ func computeQueryMetricDelta(prev, curr map[string]int64) (map[string]int64, boo
 
 type rawQueryMetricRow struct {
 	queryHash         string
+	queryPlanHash     string
+	planHandle        string
 	dbID              int
 	text              string
 	lastExecutionTime time.Time
@@ -866,6 +865,8 @@ type rawQueryMetricRow struct {
 
 type aggregatedQueryMetric struct {
 	queryHash         string
+	queryPlanHash     string
+	planHandle        string
 	dbID              int
 	text              string
 	lastExecutionTime time.Time
@@ -873,14 +874,15 @@ type aggregatedQueryMetric struct {
 	counters          map[string]int64
 }
 
-// aggregateQueryMetricRows merges per-plan dm_exec_query_stats rows that share
-// the same (query_hash, dbid) key so SQL Server does not need binary offset packing
-// or a Hash Aggregate memory grant.
+// aggregateQueryMetricRows merges dm_exec_query_stats rows that share the same
+// (query_hash, query_plan_hash, dbid) key so SQL Server does not need binary offset
+// packing or a Hash Aggregate memory grant, while preserving distinct execution plans
+// running concurrently for the same query_hash.
 func aggregateQueryMetricRows(rows []rawQueryMetricRow) []*aggregatedQueryMetric {
 	byKey := make(map[string]*aggregatedQueryMetric, len(rows))
 	ordered := make([]*aggregatedQueryMetric, 0, len(rows))
 	for _, r := range rows {
-		key := fmt.Sprintf("%s:%d", r.queryHash, r.dbID)
+		key := fmt.Sprintf("%s:%s:%d", r.queryHash, r.queryPlanHash, r.dbID)
 		agg, exists := byKey[key]
 		if !exists {
 			countersCopy := make(map[string]int64, len(r.counters))
@@ -889,6 +891,8 @@ func aggregateQueryMetricRows(rows []rawQueryMetricRow) []*aggregatedQueryMetric
 			}
 			agg = &aggregatedQueryMetric{
 				queryHash:         r.queryHash,
+				queryPlanHash:     r.queryPlanHash,
+				planHandle:        r.planHandle,
 				dbID:              r.dbID,
 				text:              r.text,
 				lastExecutionTime: r.lastExecutionTime,
@@ -907,6 +911,11 @@ func aggregateQueryMetricRows(rows []rawQueryMetricRow) []*aggregatedQueryMetric
 			if r.text != "" {
 				agg.text = r.text
 			}
+			if r.planHandle != "" {
+				agg.planHandle = r.planHandle
+			}
+		} else if agg.planHandle == "" && r.planHandle != "" {
+			agg.planHandle = r.planHandle
 		}
 		if r.lastElapsedTime > agg.lastElapsedTime {
 			agg.lastElapsedTime = r.lastElapsedTime
@@ -931,9 +940,11 @@ func (s SqlServerSnapshotter) CollectQueryMetrics(ctx context.Context, databases
 	qCtx, qSpan := s.tracer.Start(ctx, "queryDMVStats")
 	// Stream active dm_exec_query_stats rows without SQL GROUP BY, binary offset
 	// packing, or sys.databases join so SQL Server uses a warning-free, zero-memory-grant
-	// streaming plan; aggregate by (query_hash, dbid) and resolve db_name in Go.
+	// streaming plan; aggregate by (query_hash, query_plan_hash, dbid) and resolve db_name in Go.
 	query, queryArgs := withTraceContext(qCtx, `
 SELECT qs.query_hash,
+       qs.query_plan_hash,
+       qs.plan_handle,
        pa.value AS dbid,
        qs.last_execution_time,
        qs.last_elapsed_time,
@@ -987,6 +998,8 @@ OPTION (MAXDOP 1)
 	rawRows := make([]rawQueryMetricRow, 0)
 	for rows.Next() {
 		var queryHash []byte
+		var queryPlanHash []byte
+		var planHandle []byte
 		var dbId sql.NullInt64
 		var lastExecutionTime time.Time
 		var lastElapsedTime int64
@@ -1011,6 +1024,8 @@ OPTION (MAXDOP 1)
 
 		err = rows.Scan(
 			&queryHash,
+			&queryPlanHash,
+			&planHandle,
 			&dbId,
 			&lastExecutionTime,
 			&lastElapsedTime,
@@ -1049,8 +1064,15 @@ OPTION (MAXDOP 1)
 			parsedDBID = int(dbId.Int64)
 		}
 
+		planHashHex := ""
+		if len(queryPlanHash) > 0 {
+			planHashHex = "0x" + strings.ToUpper(hex.EncodeToString(queryPlanHash))
+		}
+
 		rawRows = append(rawRows, rawQueryMetricRow{
 			queryHash:         base64.StdEncoding.EncodeToString(queryHash),
+			queryPlanHash:     planHashHex,
+			planHandle:        encodeValidPlanHandle(planHandle),
 			dbID:              parsedDBID,
 			text:              trimmedText,
 			lastExecutionTime: lastExecutionTime,
@@ -1095,7 +1117,7 @@ OPTION (MAXDOP 1)
 			continue
 		}
 
-		counterKey := fmt.Sprintf("%s:%d", agg.queryHash, agg.dbID)
+		counterKey := fmt.Sprintf("%s:%s:%d", agg.queryHash, agg.queryPlanHash, agg.dbID)
 		var prev map[string]int64
 		if s.metricsMu != nil {
 			s.metricsMu.Lock()
@@ -1115,8 +1137,10 @@ OPTION (MAXDOP 1)
 		}
 
 		ret = append(ret, &common_domain.QueryMetric{
-			QueryHash: agg.queryHash,
-			Text:      agg.text,
+			QueryHash:     agg.queryHash,
+			QueryPlanHash: agg.queryPlanHash,
+			PlanHandle:    agg.planHandle,
+			Text:          agg.text,
 			Database: common_domain.DataBaseMetadata{
 				DatabaseID:   strconv.Itoa(agg.dbID),
 				DatabaseName: dbName,
@@ -1158,34 +1182,29 @@ type rawDeadlockRow struct {
 }
 
 // CollectDeadlocks reads xml_deadlock_report events from SQL Server's system_health
-// Extended Events session. It prefers the persistent event_file target using incremental
-// (file_name, file_offset) cursoring and falls back to the in-memory ring_buffer target
-// if the event_file target is unavailable.
-func (s SqlServerSnapshotter) CollectDeadlocks(ctx context.Context, databases []string) ([]*common_domain.DeadlockReport, error) {
+// Extended Events session starting from the caller-supplied persistent cursor.
+// It prefers the persistent event_file target using incremental (file_name, file_offset)
+// cursoring and falls back to the in-memory ring_buffer target if event_file is unavailable.
+// CollectDeadlocks is stateless and returns the next cursor for atomic persistence by the ingester.
+func (s SqlServerSnapshotter) CollectDeadlocks(
+	ctx context.Context,
+	databases []string,
+	cursor common_domain.DeadlockCursor,
+) ([]*common_domain.DeadlockReport, common_domain.DeadlockCursor, error) {
 	ctx, span := s.tracer.Start(ctx, "CollectDeadlocks")
 	defer span.End()
 
-	var curFile string
-	var curOffset int64
-	var curTime time.Time
-	if s.deadlocksMu != nil && s.deadlockCursor != nil {
-		s.deadlocksMu.Lock()
-		curFile = s.deadlockCursor.fileName
-		curOffset = s.deadlockCursor.fileOffset
-		curTime = s.deadlockCursor.lastTime
-		s.deadlocksMu.Unlock()
-	}
-
-	// On cold start, look back 24 hours so recent deadlocks populate immediately without scanning ancient files.
-	since := curTime
-	if since.IsZero() {
-		since = time.Now().UTC().Add(-24 * time.Hour)
+	curFile := cursor.FileName
+	curOffset := cursor.FileOffset
+	since := cursor.LastOccurredAt.UTC()
+	if cursor.LastOccurredAt.IsZero() {
+		since = time.Now().UTC().Add(-2 * time.Hour)
 	}
 
 	cursorReset := false
 	rawRows, nextFile, nextOffset, err := s.queryDeadlocksFromFileTarget(ctx, curFile, curOffset, since)
 	if err != nil && curFile != "" {
-		// Saved .xel file may have rolled over; reset cursor and retry from beginning filtered by timestamp.
+		// Saved .xel file may have rolled over; reset file cursor and retry filtered by last_occurred_at.
 		slog.WarnContext(ctx, "deadlock file target query failed, resetting cursor", "server", s.Server.Host, "file", curFile, "error", err)
 		cursorReset = true
 		rawRows, nextFile, nextOffset, err = s.queryDeadlocksFromFileTarget(ctx, "", 0, since)
@@ -1196,20 +1215,21 @@ func (s SqlServerSnapshotter) CollectDeadlocks(ctx context.Context, databases []
 		span.RecordError(err)
 		rbRows, rbErr := s.queryDeadlocksFromRingBuffer(ctx, since)
 		if rbErr != nil {
-			return nil, fmt.Errorf("collecting deadlocks (file target err: %v; ring_buffer err: %w)", err, rbErr)
+			return nil, cursor, fmt.Errorf("collecting deadlocks (file target err: %v; ring_buffer err: %w)", err, rbErr)
 		}
 		rawRows = rbRows
 	}
 
-	latestTime := curTime
+	latestTime := since
 	reports := make([]*common_domain.DeadlockReport, 0, len(rawRows))
+	parsedList := make([]*deadlock.ParsedDeadlock, 0, len(rawRows))
 	if len(rawRows) > 0 {
 		parseCtx, parseSpan := s.tracer.Start(ctx, "parseDeadlockReports")
 		for _, rr := range rawRows {
 			if rr.occurredAt.After(latestTime) {
 				latestTime = rr.occurredAt
 			}
-			report := buildDeadlockReport(parseCtx, s.Server, rr.occurredAt, rr.xmlReport)
+			report, parsed := buildDeadlockReport(parseCtx, s.Server, rr.occurredAt, rr.xmlReport)
 			if report == nil {
 				continue
 			}
@@ -1217,30 +1237,30 @@ func (s SqlServerSnapshotter) CollectDeadlocks(ctx context.Context, databases []
 				continue
 			}
 			reports = append(reports, report)
+			parsedList = append(parsedList, parsed)
 		}
 		parseSpan.SetAttributes(
 			attribute.Int("raw_count", len(rawRows)),
 			attribute.Int("report_count", len(reports)),
 		)
 		parseSpan.End()
+
+		s.resolveDeadlockQueryHashes(ctx, reports, parsedList)
 	}
 
-	if s.deadlocksMu != nil && s.deadlockCursor != nil {
-		s.deadlocksMu.Lock()
-		if nextFile != "" {
-			s.deadlockCursor.fileName = nextFile
-			s.deadlockCursor.fileOffset = nextOffset
-		} else if cursorReset {
-			s.deadlockCursor.fileName = ""
-			s.deadlockCursor.fileOffset = 0
-		}
-		if !latestTime.IsZero() {
-			s.deadlockCursor.lastTime = latestTime
-		}
-		s.deadlocksMu.Unlock()
+	nextCursor := cursor
+	if nextFile != "" {
+		nextCursor.FileName = nextFile
+		nextCursor.FileOffset = nextOffset
+	} else if cursorReset {
+		nextCursor.FileName = ""
+		nextCursor.FileOffset = 0
+	}
+	if !latestTime.IsZero() {
+		nextCursor.LastOccurredAt = latestTime.UTC()
 	}
 
-	return reports, nil
+	return reports, nextCursor, nil
 }
 
 func advanceDeadlockCursor(curFile string, curOffset int64, candFile string, candOffset int64) (string, int64) {
@@ -1266,8 +1286,14 @@ func (s SqlServerSnapshotter) queryDeadlocksFromFileTarget(
 	// Omit ORDER BY so SQL Server streams rows from fn_xe_file_target_read_file
 	// without materializing NVARCHAR(MAX) event_data into a TempDB Sort worktable,
 	// bind initialFile as nvarchar(max) to avoid per-length plan cache entries,
-	// and compare timestamp_utc directly (datetimeoffset(7)) without per-row CAST.
-	query, queryArgs := withTraceContext(ctx, `
+	// and when filtering by timestamp_utc wrap both sides in CAST(... AS datetime2(7)):
+	//   1) timestamp_utc is datetime2(7) (while go-mssqldb binds time.Time as datetimeoffset(7));
+	//   2) a bare `timestamp_utc >= ...` predicate gets pushed down into the
+	//      fn_xe_file_target_read_file TVF where SQL Server mis-evaluates it and silently returns 0 rows.
+	var query string
+	var queryArgs []any
+	if since.IsZero() {
+		query, queryArgs = withTraceContext(ctx, `
 SELECT
     CAST(timestamp_utc AS datetime2(7)) AS occurred_at,
     file_name,
@@ -1275,9 +1301,21 @@ SELECT
     event_data AS deadlock_xml
 FROM sys.fn_xe_file_target_read_file(N'system_health*.xel', NULL, NULLIF(?, N''), ?)
 WHERE object_name = 'xml_deadlock_report'
-  AND timestamp_utc >= ?
+OPTION (MAXDOP 1)
+`, mssql.NVarCharMax(initialFile), offsetArg)
+	} else {
+		query, queryArgs = withTraceContext(ctx, `
+SELECT
+    CAST(timestamp_utc AS datetime2(7)) AS occurred_at,
+    file_name,
+    file_offset,
+    event_data AS deadlock_xml
+FROM sys.fn_xe_file_target_read_file(N'system_health*.xel', NULL, NULLIF(?, N''), ?)
+WHERE object_name = 'xml_deadlock_report'
+  AND CAST(timestamp_utc AS datetime2(7)) >= CAST(? AS datetime2(7))
 OPTION (MAXDOP 1)
 `, mssql.NVarCharMax(initialFile), offsetArg, since.UTC())
+	}
 	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, "", 0, err
@@ -1343,7 +1381,10 @@ OPTION (MAXDOP 1)
 func (s SqlServerSnapshotter) queryDeadlocksFromRingBuffer(ctx context.Context, since time.Time) ([]rawDeadlockRow, error) {
 	ctx, span := s.tracer.Start(ctx, "queryDeadlocksFromRingBuffer")
 	defer span.End()
-	query, queryArgs := withTraceContext(ctx, `
+	var query string
+	var queryArgs []any
+	if since.IsZero() {
+		query, queryArgs = withTraceContext(ctx, `
 WITH xe AS (
     SELECT CAST(xet.target_data AS xml) AS target_data
     FROM sys.dm_xe_sessions AS xs
@@ -1360,10 +1401,32 @@ SELECT
     ) AS deadlock_xml
 FROM xe
 CROSS APPLY xe.target_data.nodes('RingBufferTarget/event[@name="xml_deadlock_report"]') AS T(evt)
-WHERE evt.value('(@timestamp)[1]', 'datetime2(7)') >= ?
+ORDER BY occurred_at ASC
+OPTION (MAXDOP 1)
+`)
+	} else {
+		query, queryArgs = withTraceContext(ctx, `
+WITH xe AS (
+    SELECT CAST(xet.target_data AS xml) AS target_data
+    FROM sys.dm_xe_sessions AS xs
+    INNER JOIN sys.dm_xe_session_targets AS xet
+        ON xs.address = xet.event_session_address
+    WHERE xs.name = N'system_health'
+      AND xet.target_name = N'ring_buffer'
+)
+SELECT
+    evt.value('(@timestamp)[1]', 'datetime2(7)') AS occurred_at,
+    COALESCE(
+        NULLIF(CAST(evt.query('./data/value/deadlock') AS nvarchar(max)), N''),
+        evt.value('(./data/value)[1]', 'nvarchar(max)')
+    ) AS deadlock_xml
+FROM xe
+CROSS APPLY xe.target_data.nodes('RingBufferTarget/event[@name="xml_deadlock_report"]') AS T(evt)
+WHERE evt.value('(@timestamp)[1]', 'datetime2(7)') >= CAST(? AS datetime2(7))
 ORDER BY occurred_at ASC
 OPTION (MAXDOP 1)
 `, since.UTC())
+	}
 	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, err
@@ -1393,10 +1456,10 @@ OPTION (MAXDOP 1)
 	return out, nil
 }
 
-func buildDeadlockReport(ctx context.Context, server common_domain.ServerMeta, occurredAt time.Time, rawXML string) *common_domain.DeadlockReport {
+func buildDeadlockReport(ctx context.Context, server common_domain.ServerMeta, occurredAt time.Time, rawXML string) (*common_domain.DeadlockReport, *deadlock.ParsedDeadlock) {
 	cleanXML := deadlock.ExtractDeadlockElement(rawXML)
 	if cleanXML == "" {
-		return nil
+		return nil, nil
 	}
 	report := &common_domain.DeadlockReport{
 		ID:         uuid.NewString(),
@@ -1418,7 +1481,144 @@ func buildDeadlockReport(ctx context.Context, server common_domain.ServerMeta, o
 		report.ProcessCount = int32(len(parsed.Processes))
 		report.ResourceCount = int32(len(parsed.Resources))
 	}
-	return report
+	return report, parsed
+}
+
+// resolveDeadlockQueryHashes enriches deadlock reports with SQL Server's canonical base64 query_hash
+// by batch-looking up distinct execution-stack sql_handle values in sys.dm_exec_query_stats.
+// Lookup errors are logged and ignored so deadlock collection never fails due to enrichment.
+func (s SqlServerSnapshotter) resolveDeadlockQueryHashes(
+	ctx context.Context,
+	reports []*common_domain.DeadlockReport,
+	parsedList []*deadlock.ParsedDeadlock,
+) {
+	if len(reports) == 0 || s.db == nil {
+		return
+	}
+	type handleEntry struct {
+		hex string
+		raw []byte
+	}
+	seenHandles := make(map[string]struct{})
+	handles := make([]handleEntry, 0)
+	for _, parsed := range parsedList {
+		if parsed == nil {
+			continue
+		}
+		for _, p := range parsed.Processes {
+			for _, f := range p.Frames {
+				norm, raw, ok := deadlock.NormalizeSQLHandleHex(f.SQLHandle)
+				if !ok {
+					continue
+				}
+				if _, dup := seenHandles[norm]; dup {
+					continue
+				}
+				seenHandles[norm] = struct{}{}
+				handles = append(handles, handleEntry{hex: norm, raw: raw})
+			}
+		}
+	}
+	if len(handles) == 0 {
+		return
+	}
+
+	ctx, span := s.tracer.Start(ctx, "resolveDeadlockQueryHashes")
+	defer span.End()
+	span.SetAttributes(attribute.Int("distinct_sql_handles", len(handles)))
+
+	byHandleOffset := make(map[string]string)
+	byHandle := make(map[string]string)
+
+	for chunk := range slices.Chunk(handles, 50) {
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, h := range chunk {
+			placeholders[i] = "?"
+			args[i] = h.raw
+		}
+		body := fmt.Sprintf(`
+SELECT qs.sql_handle, qs.statement_start_offset, qs.query_hash
+FROM sys.dm_exec_query_stats qs
+WHERE qs.sql_handle IN (%s)
+OPTION (MAXDOP 1)
+`, strings.Join(placeholders, ","))
+		query, queryArgs := withTraceContext(ctx, body, args...)
+		rows, err := s.db.QueryContext(ctx, query, queryArgs...)
+		if err != nil {
+			slog.WarnContext(ctx, "resolveDeadlockQueryHashes query failed", "server", s.Server.Host, "error", err)
+			span.RecordError(err)
+			return
+		}
+		for rows.Next() {
+			var rawHandle []byte
+			var stmtStart int
+			var rawQueryHash []byte
+			if scanErr := rows.Scan(&rawHandle, &stmtStart, &rawQueryHash); scanErr != nil {
+				continue
+			}
+			if len(rawHandle) == 0 || len(rawQueryHash) == 0 {
+				continue
+			}
+			normHex := "0x" + strings.ToLower(hex.EncodeToString(rawHandle))
+			b64Hash := base64.StdEncoding.EncodeToString(rawQueryHash)
+			byHandleOffset[fmt.Sprintf("%s:%d", normHex, stmtStart)] = b64Hash
+			if _, exists := byHandle[normHex]; !exists {
+				byHandle[normHex] = b64Hash
+			}
+		}
+		_ = rows.Close()
+	}
+
+	resolvedTotal := 0
+	for i, report := range reports {
+		parsed := parsedList[i]
+		if report == nil || parsed == nil {
+			continue
+		}
+		frameMap := make(map[string]string)
+		uniqHashes := make(map[string]struct{})
+		victimHashes := make(map[string]struct{})
+		for _, p := range parsed.Processes {
+			for _, f := range p.Frames {
+				norm, _, ok := deadlock.NormalizeSQLHandleHex(f.SQLHandle)
+				if !ok {
+					continue
+				}
+				key := fmt.Sprintf("%s:%d", norm, f.StmtStart)
+				qh := byHandleOffset[key]
+				if qh == "" {
+					qh = byHandle[norm]
+				}
+				if qh != "" {
+					frameMap[key] = qh
+					uniqHashes[qh] = struct{}{}
+					if p.IsVictim {
+						victimHashes[qh] = struct{}{}
+					}
+				}
+			}
+		}
+		if len(frameMap) > 0 {
+			report.FrameQueryHashes = frameMap
+			hashes := make([]string, 0, len(uniqHashes))
+			for qh := range uniqHashes {
+				hashes = append(hashes, qh)
+			}
+			slices.Sort(hashes)
+			report.QueryHashes = hashes
+			if len(victimHashes) > 0 {
+				vHashes := make([]string, 0, len(victimHashes))
+				for qh := range victimHashes {
+					vHashes = append(vHashes, qh)
+				}
+				slices.Sort(vHashes)
+				report.VictimQueryHashes = vHashes
+			}
+			resolvedTotal += len(hashes)
+		}
+	}
+	span.SetAttributes(attribute.Int("resolved_query_hashes", resolvedTotal))
 }
 
 func deadlockMatchesDatabases(reportDBs []string, filterDBs []string) bool {

@@ -21,6 +21,7 @@ type Query struct {
 	GetMissingChunks   *query.GetMissingChunksHandler
 	GetMissingPlans    *query.GetMissingPlansHandler
 	GetUnanalizedPlans *query.GetUnanalizedPlansHandler
+	GetDeadlockCursor  *query.GetDeadlockCursorHandler
 }
 
 // Application wraps command and query handlers for the ingester use-cases.
@@ -55,6 +56,7 @@ func NewApplicationWithAdapters(store domain.SessionStore, repo domain.SnapshotR
 			GetMissingChunks:   query.NewGetMissingChunksHandler(store),
 			GetMissingPlans:    query.NewGetMissingPlansHandler(repo),
 			GetUnanalizedPlans: query.NewGetUnanalizedPlansHandler(repo),
+			GetDeadlockCursor:  query.NewGetDeadlockCursorHandler(dlRepo),
 		},
 	}
 }

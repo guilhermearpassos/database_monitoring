@@ -14,6 +14,28 @@ message ParsedExecutionPlan{
   repeated StatisticsInfo stats_usage = 2;
   repeated PlanWarning warnings = 3;
   repeated PlanNode nodes = 4;
+  CompileContext compile_context = 5;
+}
+
+message CompileContext {
+  message CompiledParameter {
+    string name = 1;
+    string compiled_value = 2;
+    string data_type = 3;
+  }
+  string query_plan_hash = 1;
+  string optimization_level = 2;
+  string early_abort_reason = 3;
+  int64 compile_time_ms = 4;
+  int64 compile_cpu_ms = 5;
+  int64 cached_plan_size_kb = 6;
+  int32 degree_of_parallelism = 7;
+  int64 serial_desired_memory_kb = 8;
+  int64 serial_required_memory_kb = 9;
+  int64 granted_memory_kb = 10;
+  int64 max_used_memory_kb = 11;
+  map<string, bool> set_options = 12;
+  repeated CompiledParameter parameters = 13;
 }
 
 message PlanNode {

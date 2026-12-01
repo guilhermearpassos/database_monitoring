@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain"
@@ -17,6 +18,10 @@ func NewGetQueryMetricsSliceHandler(repo domain.QueryMetricsRepository) GetQuery
 }
 
 func (h GetQueryMetricsSliceHandler) Handle(ctx context.Context, start time.Time, end time.Time, serverID string, sampleID string, interval time.Duration) ([]*common_domain.QueryMetric, error) {
+	return h.HandleWithPlanSplit(ctx, start, end, serverID, sampleID, interval, false)
+}
+
+func (h GetQueryMetricsSliceHandler) HandleWithPlanSplit(ctx context.Context, start time.Time, end time.Time, serverID string, sampleID string, interval time.Duration, splitByPlan bool) ([]*common_domain.QueryMetric, error) {
 	slice, err := h.repo.GetQueryMetricsSlice(ctx, start, end, serverID, sampleID)
 	if err != nil {
 		return nil, err
@@ -43,7 +48,60 @@ func (h GetQueryMetricsSliceHandler) Handle(ctx context.Context, start time.Time
 		numBuckets = maxBuckets
 	}
 
-	buckets := make([]*common_domain.QueryMetric, numBuckets)
+	if !splitByPlan {
+		buckets := make([]*common_domain.QueryMetric, numBuckets)
+		for _, m := range slice {
+			if m == nil {
+				continue
+			}
+			idx := int(m.CollectionTime.Sub(start).Seconds() / interval.Seconds())
+			if idx < 0 {
+				idx = 0
+			}
+			if idx >= numBuckets {
+				idx = numBuckets - 1
+			}
+			mm := buckets[idx]
+			if mm == nil {
+				countersCopy := make(map[string]int64, len(m.Counters))
+				for k, v := range m.Counters {
+					countersCopy[k] = v
+				}
+				buckets[idx] = &common_domain.QueryMetric{
+					QueryHash:         m.QueryHash,
+					QueryPlanHash:     m.QueryPlanHash,
+					PlanHandle:        m.PlanHandle,
+					Database:          m.Database,
+					LastExecutionTime: m.LastExecutionTime,
+					LastElapsedTime:   m.LastElapsedTime,
+					Counters:          countersCopy,
+					CollectionTime:    start.Add(time.Duration(idx) * interval),
+				}
+			} else {
+				for k, v := range m.Counters {
+					mm.Counters[k] += v
+				}
+				if mm.LastExecutionTime.Before(m.LastExecutionTime) {
+					mm.LastExecutionTime = m.LastExecutionTime
+					mm.LastElapsedTime = m.LastElapsedTime
+				}
+			}
+		}
+
+		ret := make([]*common_domain.QueryMetric, 0, len(slice))
+		for _, b := range buckets {
+			if b != nil {
+				ret = append(ret, b)
+			}
+		}
+		return ret, nil
+	}
+
+	type planBucketKey struct {
+		idx      int
+		planKey  string
+	}
+	byKey := make(map[planBucketKey]*common_domain.QueryMetric, len(slice))
 	for _, m := range slice {
 		if m == nil {
 			continue
@@ -55,14 +113,21 @@ func (h GetQueryMetricsSliceHandler) Handle(ctx context.Context, start time.Time
 		if idx >= numBuckets {
 			idx = numBuckets - 1
 		}
-		mm := buckets[idx]
-		if mm == nil {
+		planKey := m.QueryPlanHash
+		if planKey == "" {
+			planKey = m.PlanHandle
+		}
+		k := planBucketKey{idx: idx, planKey: planKey}
+		mm, ok := byKey[k]
+		if !ok {
 			countersCopy := make(map[string]int64, len(m.Counters))
-			for k, v := range m.Counters {
-				countersCopy[k] = v
+			for ck, cv := range m.Counters {
+				countersCopy[ck] = cv
 			}
-			buckets[idx] = &common_domain.QueryMetric{
+			byKey[k] = &common_domain.QueryMetric{
 				QueryHash:         m.QueryHash,
+				QueryPlanHash:     m.QueryPlanHash,
+				PlanHandle:        m.PlanHandle,
 				Database:          m.Database,
 				LastExecutionTime: m.LastExecutionTime,
 				LastElapsedTime:   m.LastElapsedTime,
@@ -70,21 +135,33 @@ func (h GetQueryMetricsSliceHandler) Handle(ctx context.Context, start time.Time
 				CollectionTime:    start.Add(time.Duration(idx) * interval),
 			}
 		} else {
-			for k, v := range m.Counters {
-				mm.Counters[k] += v
+			for ck, cv := range m.Counters {
+				mm.Counters[ck] += cv
 			}
 			if mm.LastExecutionTime.Before(m.LastExecutionTime) {
 				mm.LastExecutionTime = m.LastExecutionTime
 				mm.LastElapsedTime = m.LastElapsedTime
+				if m.PlanHandle != "" {
+					mm.PlanHandle = m.PlanHandle
+				}
+			} else if mm.PlanHandle == "" && m.PlanHandle != "" {
+				mm.PlanHandle = m.PlanHandle
 			}
 		}
 	}
 
-	ret := make([]*common_domain.QueryMetric, 0, len(slice))
-	for _, b := range buckets {
-		if b != nil {
-			ret = append(ret, b)
-		}
+	ret := make([]*common_domain.QueryMetric, 0, len(byKey))
+	for _, b := range byKey {
+		ret = append(ret, b)
 	}
+	sort.Slice(ret, func(i, j int) bool {
+		if !ret[i].CollectionTime.Equal(ret[j].CollectionTime) {
+			return ret[i].CollectionTime.Before(ret[j].CollectionTime)
+		}
+		if ret[i].QueryPlanHash != ret[j].QueryPlanHash {
+			return ret[i].QueryPlanHash < ret[j].QueryPlanHash
+		}
+		return ret[i].PlanHandle < ret[j].PlanHandle
+	})
 	return ret, nil
 }

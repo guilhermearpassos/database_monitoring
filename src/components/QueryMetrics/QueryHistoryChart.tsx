@@ -17,11 +17,12 @@ import {
   Combobox,
   ComboboxOption,
   LoadingPlaceholder,
+  Switch,
   useStyles2,
 } from '@grafana/ui';
 import { Observable } from 'rxjs';
 import { BarChart3, RefreshCw } from 'lucide-react';
-import { QueryMetricsSeriesPoint } from './types';
+import { PLAN_SHAPE_COLORS, QueryMetricsSeriesPoint } from './types';
 import { MyGraph } from '../../pages/graph';
 import { formatDurationMs } from '../../utils/sqlHelpers';
 import { extractErrorMessage, resolveTimeRange } from '../../utils/urlState';
@@ -184,22 +185,166 @@ export function buildQueryHistoryDataFrames(
   }
 }
 
+export function getSeriesPlanKey(p: QueryMetricsSeriesPoint): string {
+  return p.query_plan_hash || p.plan_handle || 'legacy';
+}
+
+export function mergeSeriesPointsByTimestamp(points: QueryMetricsSeriesPoint[]): QueryMetricsSeriesPoint[] {
+  const byTs = new Map<string, QueryMetricsSeriesPoint>();
+  for (const p of points) {
+    const cur = byTs.get(p.timestamp);
+    if (!cur) {
+      byTs.set(p.timestamp, { ...p });
+      continue;
+    }
+    const execs = cur.execution_count + p.execution_count;
+    const denom = execs > 0 ? execs : 1;
+    const totElapsed = cur.total_elapsed_ms + p.total_elapsed_ms;
+    const totWorker = cur.total_worker_ms + p.total_worker_ms;
+    const totReads = cur.total_logical_reads + p.total_logical_reads;
+    const totSpills = cur.total_spills + p.total_spills;
+    const wA = cur.execution_count > 0 ? cur.execution_count : 1;
+    const wB = p.execution_count > 0 ? p.execution_count : 1;
+    const wTot = wA + wB;
+
+    byTs.set(p.timestamp, {
+      timestamp: p.timestamp,
+      execution_count: execs,
+      total_elapsed_ms: totElapsed,
+      avg_elapsed_ms: totElapsed / denom,
+      total_worker_ms: totWorker,
+      avg_worker_ms: totWorker / denom,
+      total_logical_reads: totReads,
+      avg_logical_reads: totReads / denom,
+      avg_physical_reads: (cur.avg_physical_reads * wA + p.avg_physical_reads * wB) / wTot,
+      avg_logical_writes: (cur.avg_logical_writes * wA + p.avg_logical_writes * wB) / wTot,
+      avg_rows: (cur.avg_rows * wA + p.avg_rows * wB) / wTot,
+      total_spills: totSpills,
+      avg_spills: totSpills / denom,
+      avg_grant_kb: (cur.avg_grant_kb * wA + p.avg_grant_kb * wB) / wTot,
+      avg_used_grant_kb: (cur.avg_used_grant_kb * wA + p.avg_used_grant_kb * wB) / wTot,
+    });
+  }
+  return Array.from(byTs.values()).sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+}
+
+export function buildSplitPlanDataFrames(
+  points: QueryMetricsSeriesPoint[],
+  metric: HistoryChartMetric,
+  planLabels: Record<string, string> = {},
+  planColors: Record<string, string> = {},
+  highlightedPlanKey: string | null = null
+): {
+  frames: DataFrame[];
+  unit: string;
+  drawStyle: GraphDrawStyle;
+  stacked: boolean;
+  seriesColors: Record<string, string>;
+} {
+  if (points.length === 0) {
+    return { frames: [], unit: 'short', drawStyle: GraphDrawStyle.Line, stacked: false, seriesColors: {} };
+  }
+
+  const filtered = highlightedPlanKey ? points.filter((p) => getSeriesPlanKey(p) === highlightedPlanKey) : points;
+  if (filtered.length === 0) {
+    return { frames: [], unit: 'short', drawStyle: GraphDrawStyle.Line, stacked: false, seriesColors: {} };
+  }
+
+  const tsSet = Array.from(new Set(filtered.map((p) => p.timestamp))).sort(
+    (a, b) => new Date(a).getTime() - new Date(b).getTime()
+  );
+  const timestamps = tsSet.map((t) => new Date(t).getTime());
+  const planKeys = Array.from(new Set(filtered.map((p) => getSeriesPlanKey(p))));
+
+  const lookup = new Map<string, QueryMetricsSeriesPoint>();
+  for (const p of filtered) {
+    lookup.set(`${p.timestamp}\0${getSeriesPlanKey(p)}`, p);
+  }
+
+  const valueFor = (p: QueryMetricsSeriesPoint): number => {
+    switch (metric) {
+      case 'duration_cpu':
+        return p.avg_worker_ms;
+      case 'logical_reads':
+        return p.avg_logical_reads;
+      case 'physical_writes':
+        return p.avg_physical_reads;
+      case 'spills':
+        return p.total_spills;
+      case 'memory_grant':
+        return p.avg_grant_kb;
+      case 'execution_count':
+      default:
+        return p.execution_count;
+    }
+  };
+
+  const unit =
+    metric === 'duration_cpu' ? 'ms' : metric === 'memory_grant' ? 'deckbytes' : 'short';
+  const isBars = metric === 'execution_count' || metric === 'spills';
+  const drawStyle = isBars ? GraphDrawStyle.Bars : GraphDrawStyle.Line;
+
+  const seriesColors: Record<string, string> = {};
+  const fields: Array<{ name: string; type: FieldType; values: Array<number | null> }> = [
+    { name: 'Time', type: FieldType.time, values: timestamps },
+  ];
+
+  planKeys.forEach((pk, idx) => {
+    const label = planLabels[pk] || pk;
+    seriesColors[label] = planColors[pk] || PLAN_SHAPE_COLORS[idx % PLAN_SHAPE_COLORS.length];
+    const values = tsSet.map((ts) => {
+      const pt = lookup.get(`${ts}\0${pk}`);
+      return pt ? valueFor(pt) : null;
+    });
+    fields.push({ name: label, type: FieldType.number, values });
+  });
+
+  return {
+    frames: [createDataFrame({ name: `split_${metric}`, fields })],
+    unit,
+    drawStyle,
+    stacked: isBars,
+    seriesColors,
+  };
+}
+
 export const QueryHistoryChart: React.FC<{
   server: string;
   queryHash: string;
   timeRange: TimeRange;
   initialMetric?: HistoryChartMetric;
   height?: number;
+  splitByPlan?: boolean;
+  highlightedPlanKey?: string | null;
+  planColors?: Record<string, string>;
+  planLabels?: Record<string, string>;
+  showThroughputStrip?: boolean;
   onOpenQueryMetrics?: (queryHash: string) => void;
-}> = ({ server, queryHash, timeRange, initialMetric = 'execution_count', height = 260, onOpenQueryMetrics }) => {
+}> = ({
+  server,
+  queryHash,
+  timeRange,
+  initialMetric = 'execution_count',
+  height = 260,
+  splitByPlan = false,
+  highlightedPlanKey = null,
+  planColors,
+  planLabels,
+  showThroughputStrip = false,
+  onOpenQueryMetrics,
+}) => {
   const styles = useStyles2(getStyles);
   const eventBus = useMemo(() => new EventBusSrv(), []);
   const [selectedMetric, setSelectedMetric] = useState<HistoryChartMetric>(initialMetric);
+  const [splitEnabled, setSplitEnabled] = useState<boolean>(splitByPlan);
   const [refreshCounter, setRefreshCounter] = useState(0);
   const resolvedRange = useMemo(() => resolveTimeRange(timeRange), [timeRange]);
   const startIso = resolvedRange.from.toISOString();
   const endIso = resolvedRange.to.toISOString();
-  const requestKey = server && queryHash ? `${server}\0${queryHash}\0${startIso}\0${endIso}\0${refreshCounter}` : '';
+  const requestKey =
+    server && queryHash
+      ? `${server}\0${queryHash}\0${startIso}\0${endIso}\0${splitByPlan ? '1' : '0'}\0${refreshCounter}`
+      : '';
 
   const [seriesState, setSeriesState] = useState<{
     key: string;
@@ -225,6 +370,9 @@ export const QueryHistoryChart: React.FC<{
       start: startIso,
       end: endIso,
     });
+    if (splitByPlan) {
+      params.set('splitByPlan', 'true');
+    }
     let sub: { unsubscribe: () => void } | undefined;
     try {
       const response: Observable<FetchResponse<QueryMetricsSeriesPoint[]>> = getBackendSrv().fetch({
@@ -261,14 +409,27 @@ export const QueryHistoryChart: React.FC<{
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [server, queryHash, startIso, endIso, requestKey]);
+  }, [server, queryHash, startIso, endIso, splitByPlan, requestKey]);
+
+  const distinctPlanCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of points) {
+      if (p.query_plan_hash || p.plan_handle) {
+        set.add(getSeriesPlanKey(p));
+      }
+    }
+    return set.size;
+  }, [points]);
+
+  const useSplitView = splitByPlan && splitEnabled && distinctPlanCount > 1;
 
   const summary = useMemo(() => {
+    const active = highlightedPlanKey ? points.filter((p) => getSeriesPlanKey(p) === highlightedPlanKey) : points;
     let totalExecs = 0;
     let peakAvgElapsedMs = 0;
     let totalSpills = 0;
     let totalReads = 0;
-    for (const p of points) {
+    for (const p of active) {
       totalExecs += p.execution_count;
       if (p.avg_elapsed_ms > peakAvgElapsedMs) {
         peakAvgElapsedMs = p.avg_elapsed_ms;
@@ -277,12 +438,28 @@ export const QueryHistoryChart: React.FC<{
       totalReads += p.total_logical_reads;
     }
     return { totalExecs, peakAvgElapsedMs, totalSpills, totalReads };
-  }, [points]);
+  }, [points, highlightedPlanKey]);
 
-  const { frames, unit, drawStyle } = useMemo(
-    () => buildQueryHistoryDataFrames(points, selectedMetric),
-    [points, selectedMetric]
-  );
+  const chartConfig = useMemo(() => {
+    if (useSplitView) {
+      return buildSplitPlanDataFrames(points, selectedMetric, planLabels, planColors, highlightedPlanKey);
+    }
+    const merged = splitByPlan ? mergeSeriesPointsByTimestamp(points) : points;
+    const base = buildQueryHistoryDataFrames(merged, selectedMetric);
+    return { ...base, stacked: false, seriesColors: undefined };
+  }, [useSplitView, splitByPlan, points, selectedMetric, planLabels, planColors, highlightedPlanKey]);
+
+  const throughputConfig = useMemo(() => {
+    if (!showThroughputStrip || selectedMetric === 'execution_count' || points.length === 0) {
+      return null;
+    }
+    if (useSplitView) {
+      return buildSplitPlanDataFrames(points, 'execution_count', planLabels, planColors, highlightedPlanKey);
+    }
+    const merged = splitByPlan ? mergeSeriesPointsByTimestamp(points) : points;
+    const base = buildQueryHistoryDataFrames(merged, 'execution_count');
+    return { ...base, stacked: false, seriesColors: undefined };
+  }, [showThroughputStrip, selectedMetric, points, useSplitView, splitByPlan, planLabels, planColors, highlightedPlanKey]);
 
   return (
     <div>
@@ -294,6 +471,12 @@ export const QueryHistoryChart: React.FC<{
             value={selectedMetric}
             onChange={(opt) => setSelectedMetric(opt?.value ?? 'execution_count')}
           />
+          {splitByPlan && distinctPlanCount > 1 && (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+              <Switch value={splitEnabled} onChange={(e) => setSplitEnabled(e.currentTarget.checked)} />
+              <span>Split by plan ({distinctPlanCount})</span>
+            </label>
+          )}
           <Button size="sm" variant="secondary" fill="outline" onClick={() => setRefreshCounter((c) => c + 1)} disabled={loading}>
             <RefreshCw size={13} />
           </Button>
@@ -339,16 +522,37 @@ export const QueryHistoryChart: React.FC<{
           </div>
 
           <MyGraph
-            data={frames}
+            data={chartConfig.frames}
             loadingState={LoadingState.Done}
             eventBus={eventBus}
             timeRange={timeRange}
             onTimeRangeChange={() => {}}
             height={height}
-            drawStyle={drawStyle}
-            stacked={false}
-            unit={unit}
+            drawStyle={chartConfig.drawStyle}
+            stacked={chartConfig.stacked}
+            unit={chartConfig.unit}
+            seriesColors={chartConfig.seriesColors}
           />
+
+          {throughputConfig && throughputConfig.frames.length > 0 && (
+            <div style={{ marginTop: 10 }}>
+              <div className={styles.kpiLabel} style={{ marginBottom: 4 }}>
+                Throughput (Executions per Bucket — compare against latency above to spot traffic spike vs plan regression)
+              </div>
+              <MyGraph
+                data={throughputConfig.frames}
+                loadingState={LoadingState.Done}
+                eventBus={eventBus}
+                timeRange={timeRange}
+                onTimeRangeChange={() => {}}
+                height={110}
+                drawStyle={throughputConfig.drawStyle}
+                stacked={throughputConfig.stacked}
+                unit="short"
+                seriesColors={throughputConfig.seriesColors}
+              />
+            </div>
+          )}
         </>
       ) : (
         <Alert title="No Execution History Available" severity="info">

@@ -411,7 +411,7 @@ func TestAgentQueriesTraceContextIntegration(t *testing.T) {
 			t.Fatalf("FetchExecutionPlans: %v", err)
 		}
 	}
-	if _, err := ss.CollectDeadlocks(ctx, nil); err != nil {
+	if _, _, err := ss.CollectDeadlocks(ctx, nil, common_domain.DeadlockCursor{LastOccurredAt: time.Now().UTC().Add(-5 * time.Minute)}); err != nil {
 		t.Fatalf("CollectDeadlocks: %v", err)
 	}
 	if _, err := ss.CollectQueryMetrics(ctx, nil); err != nil {

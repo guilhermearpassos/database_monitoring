@@ -230,7 +230,7 @@ func (p *PostgresRepo) SaveExecutionPlans(ctx context.Context, executionPlans []
 	ctx, span := p.tracer.Start(ctx, "StoreExecutionPlans")
 	defer span.End()
 	span.SetAttributes(attribute.Int("num_samples", len(executionPlans)))
-	q := `insert into query_plans (plan_handle, plan_xml, target_id) VALUES `
+	q := `insert into query_plans (plan_handle, plan_xml, target_id, query_plan_hash) VALUES `
 	if len(executionPlans) == 0 {
 		return nil
 	}
@@ -270,18 +270,19 @@ func (p *PostgresRepo) SaveExecutionPlans(ctx context.Context, executionPlans []
 	for chunk := range chunks {
 		n := 1
 		currentQuery := q
-		args := make([]interface{}, 0, len(chunk)*3)
+		args := make([]interface{}, 0, len(chunk)*4)
 		for _, data := range chunk {
 			var targetID int
 			targetID, err = getTarget(data.Server.Host)
 			if err != nil {
 				return fmt.Errorf("get target id: %w", err)
 			}
-			currentQuery = currentQuery + fmt.Sprintf(" ($%d, $%d, $%d),", n, n+1, n+2)
+			currentQuery = currentQuery + fmt.Sprintf(" ($%d, $%d, $%d, $%d),", n, n+1, n+2, n+3)
 
 			encodedHandle := data.PlanHandle
-			args = append(args, encodedHandle, data.XmlData, targetID)
-			n += 3
+			planHash := common_domain.ExtractPlanHashFromXML(data.XmlData)
+			args = append(args, encodedHandle, data.XmlData, targetID, planHash)
+			n += 4
 		}
 		currentQuery = currentQuery[:len(currentQuery)-1] + " ON CONFLICT (target_id, plan_handle) DO NOTHING"
 		_, err = tx.ExecContext(ctx, currentQuery, args...)
@@ -299,15 +300,30 @@ func (p *PostgresRepo) GetMissingPlans(ctx context.Context, server common_domain
 	if err != nil {
 		return nil, fmt.Errorf("missing plans target id: %w", err)
 	}
-	q := `select distinct qs.plan_handle from query_samples qs
-    inner join snapshot s on qs.snap_id = s.id
-left join query_plans qp on qp.plan_handle = qs.plan_handle and qp.target_id = s.target_id
-where qp.plan_handle is null
-  and qs.plan_handle is not null
-  and qs.plan_handle <> ''
-  and qs.plan_handle <> 'AA=='
-  and s.target_id = $1
-  and s.snap_time between $2 and $3`
+	q := `select plan_handle from (
+	select qs.plan_handle
+	from query_samples qs
+	inner join snapshot s on qs.snap_id = s.id
+	left join query_plans qp on qp.plan_handle = qs.plan_handle and qp.target_id = s.target_id
+	where qp.plan_handle is null
+	  and qs.plan_handle is not null
+	  and qs.plan_handle <> ''
+	  and qs.plan_handle <> 'AA=='
+	  and s.target_id = $1
+	  and s.snap_time between $2 and $3
+	union all
+	select qss.plan_handle
+	from query_stat_sample qss
+	inner join query_stat_snapshot qsnap on qss.snap_id = qsnap.id
+	left join query_plans qp on qp.plan_handle = qss.plan_handle and qp.target_id = qsnap.target_id
+	where qp.plan_handle is null
+	  and qss.plan_handle is not null
+	  and qss.plan_handle <> ''
+	  and qss.plan_handle <> 'AA=='
+	  and qsnap.target_id = $1
+	  and qsnap.collected_at between $2 and $3
+) missing
+group by plan_handle`
 
 	rows, err := p.db.QueryContext(ctx, q, targetId, start, end)
 	if err != nil {
@@ -455,7 +471,7 @@ func (p *PostgresRepo) bulkInsertQueryStatSamples(ctx context.Context, tx *sqlx.
 	ctx, span := p.tracer.Start(ctx, "bulkInsertQueryStatSamples")
 	defer span.End()
 	// Prepare the COPY statement
-	stmt, err := tx.PrepareContext(ctx, pq.CopyIn("query_stat_sample", "snap_id", "sql_handle", "data"))
+	stmt, err := tx.PrepareContext(ctx, pq.CopyIn("query_stat_sample", "snap_id", "sql_handle", "data", "plan_handle", "query_plan_hash"))
 	if err != nil {
 		return fmt.Errorf("failed to prepare COPY statement: %w", err)
 	}
@@ -465,6 +481,7 @@ func (p *PostgresRepo) bulkInsertQueryStatSamples(ctx context.Context, tx *sqlx.
 
 	// Execute COPY for each sample
 	for _, sample := range samples {
+		sample.QueryPlanHash = common_domain.NormalizePlanHash(sample.QueryPlanHash)
 
 		proto, err2 := converters.QueryMetricToProto(sample)
 		if err2 != nil {
@@ -476,7 +493,7 @@ func (p *PostgresRepo) bulkInsertQueryStatSamples(ctx context.Context, tx *sqlx.
 			return fmt.Errorf("marshal proto: %w", err)
 		}
 
-		_, err = stmt.ExecContext(ctx, snapId, sample.QueryHash, protoBytes)
+		_, err = stmt.ExecContext(ctx, snapId, sample.QueryHash, protoBytes, sample.PlanHandle, sample.QueryPlanHash)
 		if err != nil {
 			return fmt.Errorf("failed to execute COPY for sample: %w", err)
 		}
@@ -656,6 +673,13 @@ with rows_to_delete as (
         inner join snapshot s on s.id = qs.snap_id
         where qs.plan_handle = qp.plan_handle
           and s.target_id = qp.target_id
+    )
+      and not exists (
+        select 1
+        from query_stat_sample qss
+        inner join query_stat_snapshot qsnap on qsnap.id = qss.snap_id
+        where qss.plan_handle = qp.plan_handle
+          and qsnap.target_id = qp.target_id
     )
     limit $1
 )

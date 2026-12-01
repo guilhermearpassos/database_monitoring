@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain"
@@ -18,6 +20,7 @@ func (p *PostgresRepo) ListDeadlocks(
 	end time.Time,
 	host string,
 	databases []string,
+	queryHash string,
 ) ([]*common_domain.DeadlockReport, error) {
 	ctx, span := p.tracer.Start(ctx, "ListDeadlocks")
 	defer span.End()
@@ -36,15 +39,22 @@ func (p *PostgresRepo) ListDeadlocks(
 			d.victim_spid,
 			d.max_wait_ms,
 			d.process_count,
-			d.resource_count
+			d.resource_count,
+			d.query_hashes,
+			d.victim_query_hashes,
+			d.frame_query_hashes::text
 		FROM deadlocks d
 		INNER JOIN public.target t ON t.id = d.target_id
 		WHERE t.host = $1
 		  AND d.occurred_at BETWEEN $2 AND $3
 	`
 	if len(databases) > 0 {
-		query += ` AND d.databases && $4`
 		args = append(args, pq.Array(databases))
+		query += fmt.Sprintf(` AND d.databases && $%d`, len(args))
+	}
+	if qh := strings.TrimSpace(queryHash); qh != "" {
+		args = append(args, pq.Array([]string{qh}))
+		query += fmt.Sprintf(` AND d.query_hashes @> $%d::text[]`, len(args))
 	}
 	query += ` ORDER BY d.occurred_at DESC LIMIT 500`
 
@@ -69,6 +79,9 @@ func (p *PostgresRepo) ListDeadlocks(
 			maxWaitMs     int64
 			processCount  int32
 			resourceCount int32
+			qHashes       pq.StringArray
+			vHashes       pq.StringArray
+			frameJSON     string
 		)
 		if err := rows.Scan(
 			&id,
@@ -83,22 +96,32 @@ func (p *PostgresRepo) ListDeadlocks(
 			&maxWaitMs,
 			&processCount,
 			&resourceCount,
+			&qHashes,
+			&vHashes,
+			&frameJSON,
 		); err != nil {
 			return nil, fmt.Errorf("scan deadlock row: %w", err)
 		}
+		var frameMap map[string]string
+		if frameJSON != "" && frameJSON != "{}" {
+			_ = json.Unmarshal([]byte(frameJSON), &frameMap)
+		}
 		results = append(results, &common_domain.DeadlockReport{
-			ID:            id,
-			Server:        common_domain.ServerMeta{Host: srvHost, Type: "mssql"},
-			OccurredAt:    occurredAt.UTC(),
-			XMLReport:     xmlReport,
-			XMLHash:       xmlHash,
-			Fingerprint:   fingerprint,
-			Pattern:       pattern,
-			Databases:     []string(dbs),
-			VictimSPID:    victimSPID,
-			MaxWaitMs:     maxWaitMs,
-			ProcessCount:  processCount,
-			ResourceCount: resourceCount,
+			ID:                id,
+			Server:            common_domain.ServerMeta{Host: srvHost, Type: "mssql"},
+			OccurredAt:        occurredAt.UTC(),
+			XMLReport:         xmlReport,
+			XMLHash:           xmlHash,
+			Fingerprint:       fingerprint,
+			Pattern:           pattern,
+			Databases:         []string(dbs),
+			VictimSPID:        victimSPID,
+			MaxWaitMs:         maxWaitMs,
+			ProcessCount:      processCount,
+			ResourceCount:     resourceCount,
+			QueryHashes:       []string(qHashes),
+			VictimQueryHashes: []string(vHashes),
+			FrameQueryHashes:  frameMap,
 		})
 	}
 	if err := rows.Err(); err != nil {
