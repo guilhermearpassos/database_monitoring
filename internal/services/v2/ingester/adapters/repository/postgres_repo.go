@@ -672,6 +672,13 @@ with rows_to_delete as (
         where qs.plan_handle = qp.plan_handle
           and s.target_id = qp.target_id
     )
+      and not exists (
+        select 1
+        from query_stat_sample qss
+        inner join query_stat_snapshot qsnap on qsnap.id = qss.snap_id
+        where qss.plan_handle = qp.plan_handle
+          and qsnap.target_id = qp.target_id
+    )
     limit $1
 )
 delete from query_plans using rows_to_delete where query_plans.CTID = rows_to_delete.CTID`

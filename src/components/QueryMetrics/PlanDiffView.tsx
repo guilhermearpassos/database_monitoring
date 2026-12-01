@@ -402,6 +402,47 @@ export const PlanDiffView: React.FC<{
     );
   }
 
+  const renderSinglePlanDetails = (plan: ParsedExecutionPlan) => (
+    <>
+      {plan.compile_context && (
+        <div className={styles.pane} style={{ marginBottom: 12 }}>
+          <h4 className={styles.paneTitle}>Compile Context (Parameters, SET Options &amp; Memory)</h4>
+          <div className={styles.deltaGrid} style={{ marginBottom: 0 }}>
+            <div className={styles.deltaBox}>
+              <div className={styles.deltaLabel}>QueryPlanHash</div>
+              <div className={styles.deltaVal}>{plan.compile_context.query_plan_hash || '—'}</div>
+            </div>
+            <div className={styles.deltaBox}>
+              <div className={styles.deltaLabel}>Optimization / Abort</div>
+              <div className={styles.deltaVal}>
+                {plan.compile_context.optimization_level || '—'}
+                {plan.compile_context.early_abort_reason
+                  ? ` (${plan.compile_context.early_abort_reason})`
+                  : ''}
+              </div>
+            </div>
+            <div className={styles.deltaBox}>
+              <div className={styles.deltaLabel}>DOP / Compile</div>
+              <div className={styles.deltaVal}>
+                DOP {plan.compile_context.degree_of_parallelism || 1} ·{' '}
+                {plan.compile_context.compile_time_ms ?? 0} ms
+              </div>
+            </div>
+            {(plan.compile_context.parameters?.length ?? 0) > 0 && (
+              <div className={styles.deltaBox}>
+                <div className={styles.deltaLabel}>Compiled Params</div>
+                <div className={styles.mono}>
+                  {plan.compile_context.parameters?.map((p) => `${p.name}=${p.compiled_value}`).join(', ')}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      <ExecutionPlanViewer executionPlan={plan} />
+    </>
+  );
+
   // Single-plan mode: render full ExecutionPlanViewer + CompileContext cleanly
   if (isSinglePlan) {
     return (
@@ -437,46 +478,7 @@ export const PlanDiffView: React.FC<{
             {fetchA.error}
           </Alert>
         ) : fetchA.plan ? (
-          <>
-            {fetchA.plan.compile_context && (
-              <div className={styles.pane} style={{ marginBottom: 12 }}>
-                <h4 className={styles.paneTitle}>Compile Context (Parameters, SET Options &amp; Memory)</h4>
-                <div className={styles.deltaGrid} style={{ marginBottom: 0 }}>
-                  <div className={styles.deltaBox}>
-                    <div className={styles.deltaLabel}>QueryPlanHash</div>
-                    <div className={styles.deltaVal}>{fetchA.plan.compile_context.query_plan_hash || '—'}</div>
-                  </div>
-                  <div className={styles.deltaBox}>
-                    <div className={styles.deltaLabel}>Optimization / Abort</div>
-                    <div className={styles.deltaVal}>
-                      {fetchA.plan.compile_context.optimization_level || '—'}
-                      {fetchA.plan.compile_context.early_abort_reason
-                        ? ` (${fetchA.plan.compile_context.early_abort_reason})`
-                        : ''}
-                    </div>
-                  </div>
-                  <div className={styles.deltaBox}>
-                    <div className={styles.deltaLabel}>DOP / Compile</div>
-                    <div className={styles.deltaVal}>
-                      DOP {fetchA.plan.compile_context.degree_of_parallelism || 1} ·{' '}
-                      {fetchA.plan.compile_context.compile_time_ms ?? 0} ms
-                    </div>
-                  </div>
-                  {(fetchA.plan.compile_context.parameters?.length ?? 0) > 0 && (
-                    <div className={styles.deltaBox}>
-                      <div className={styles.deltaLabel}>Compiled Params</div>
-                      <div className={styles.mono}>
-                        {fetchA.plan.compile_context.parameters
-                          ?.map((p) => `${p.name}=${p.compiled_value}`)
-                          .join(', ')}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-            <ExecutionPlanViewer executionPlan={fetchA.plan} />
-          </>
+          renderSinglePlanDetails(fetchA.plan)
         ) : null}
       </div>
     );
@@ -673,19 +675,37 @@ export const PlanDiffView: React.FC<{
 
       {fetchA.loading || fetchB.loading ? (
         <LoadingPlaceholder text="Loading execution plans for comparison..." />
-      ) : fetchA.error || fetchB.error ? (
+      ) : fetchA.error && fetchB.error ? (
         <Alert title="Cannot Compare Plans" severity="info">
-          {fetchA.error && (
-            <div>
-              Plan A (<span className={styles.mono}>{handleA}</span>): {fetchA.error}
-            </div>
-          )}
-          {fetchB.error && (
-            <div>
-              Plan B (<span className={styles.mono}>{handleB}</span>): {fetchB.error}
-            </div>
-          )}
+          <div>
+            Plan A (<span className={styles.mono}>{handleA}</span>): {fetchA.error}
+          </div>
+          <div>
+            Plan B (<span className={styles.mono}>{handleB}</span>): {fetchB.error}
+          </div>
         </Alert>
+      ) : fetchA.error && fetchB.plan ? (
+        <div>
+          <Alert
+            title={`Plan A (${shapeA?.shortLabel || 'A'}) is not available — viewing Plan B (${shapeB?.shortLabel || 'B'})`}
+            severity="info"
+            style={{ marginBottom: 12 }}
+          >
+            Plan A (<span className={styles.mono}>{handleA}</span>): {fetchA.error}
+          </Alert>
+          {renderSinglePlanDetails(fetchB.plan)}
+        </div>
+      ) : fetchB.error && fetchA.plan ? (
+        <div>
+          <Alert
+            title={`Plan B (${shapeB?.shortLabel || 'B'}) is not available — viewing Plan A (${shapeA?.shortLabel || 'A'})`}
+            severity="info"
+            style={{ marginBottom: 12 }}
+          >
+            Plan B (<span className={styles.mono}>{handleB}</span>): {fetchB.error}
+          </Alert>
+          {renderSinglePlanDetails(fetchA.plan)}
+        </div>
       ) : diff && fetchA.plan && fetchB.plan ? (
         <>
           <div className={styles.subtabBar}>

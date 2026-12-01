@@ -191,16 +191,18 @@ export const QueryPlansPanel: React.FC<{
 
   // Default A = fastest/first shape with XML, B = slowest/last shape with XML
   const defaults = useMemo(() => {
-    const withXml = shapes.filter((s) => s.representativeHandle);
-    if (withXml.length === 0) {
+    const captured = shapes.filter((s) => s.hasXml && s.representativeHandle);
+    const withHandle = shapes.filter((s) => s.representativeHandle);
+    const pool = captured.length >= 2 ? captured : withHandle;
+    if (pool.length === 0) {
       return { a: '', b: '' };
     }
-    if (withXml.length === 1) {
-      return { a: withXml[0].representativeHandle, b: '' };
+    if (pool.length === 1) {
+      return { a: pool[0].representativeHandle, b: '' };
     }
     return {
-      a: withXml[0].representativeHandle,
-      b: withXml[withXml.length - 1].representativeHandle,
+      a: pool[0].representativeHandle,
+      b: pool[pool.length - 1].representativeHandle,
     };
   }, [shapes]);
 
