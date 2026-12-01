@@ -230,7 +230,7 @@ func (p *PostgresRepo) SaveExecutionPlans(ctx context.Context, executionPlans []
 	ctx, span := p.tracer.Start(ctx, "StoreExecutionPlans")
 	defer span.End()
 	span.SetAttributes(attribute.Int("num_samples", len(executionPlans)))
-	q := `insert into query_plans (plan_handle, plan_xml, target_id) VALUES `
+	q := `insert into query_plans (plan_handle, plan_xml, target_id, query_plan_hash) VALUES `
 	if len(executionPlans) == 0 {
 		return nil
 	}
@@ -270,18 +270,19 @@ func (p *PostgresRepo) SaveExecutionPlans(ctx context.Context, executionPlans []
 	for chunk := range chunks {
 		n := 1
 		currentQuery := q
-		args := make([]interface{}, 0, len(chunk)*3)
+		args := make([]interface{}, 0, len(chunk)*4)
 		for _, data := range chunk {
 			var targetID int
 			targetID, err = getTarget(data.Server.Host)
 			if err != nil {
 				return fmt.Errorf("get target id: %w", err)
 			}
-			currentQuery = currentQuery + fmt.Sprintf(" ($%d, $%d, $%d),", n, n+1, n+2)
+			currentQuery = currentQuery + fmt.Sprintf(" ($%d, $%d, $%d, $%d),", n, n+1, n+2, n+3)
 
 			encodedHandle := data.PlanHandle
-			args = append(args, encodedHandle, data.XmlData, targetID)
-			n += 3
+			planHash := common_domain.ExtractPlanHashFromXML(data.XmlData)
+			args = append(args, encodedHandle, data.XmlData, targetID, planHash)
+			n += 4
 		}
 		currentQuery = currentQuery[:len(currentQuery)-1] + " ON CONFLICT (target_id, plan_handle) DO NOTHING"
 		_, err = tx.ExecContext(ctx, currentQuery, args...)
@@ -480,6 +481,7 @@ func (p *PostgresRepo) bulkInsertQueryStatSamples(ctx context.Context, tx *sqlx.
 
 	// Execute COPY for each sample
 	for _, sample := range samples {
+		sample.QueryPlanHash = common_domain.NormalizePlanHash(sample.QueryPlanHash)
 
 		proto, err2 := converters.QueryMetricToProto(sample)
 		if err2 != nil {

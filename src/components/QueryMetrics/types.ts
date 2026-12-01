@@ -170,10 +170,19 @@ export const PLAN_SHAPE_COLORS = [
   '#f29191',
 ];
 
+function normalizePlanHash(hash?: string): string {
+  const trimmed = (hash ?? '').trim();
+  if (/^0x/i.test(trimmed)) {
+    return `0x${trimmed.slice(2).toUpperCase()}`;
+  }
+  return trimmed;
+}
+
 export function groupPlansByShape(plans: QueryPlanSummary[]): QueryPlanShapeGroup[] {
   const byKey = new Map<string, QueryPlanSummary[]>();
   for (const p of plans) {
-    const key = p.query_plan_hash || p.plan_handle || 'legacy';
+    const normalizedHash = normalizePlanHash(p.query_plan_hash);
+    const key = normalizedHash || p.plan_handle || 'legacy';
     const existing = byKey.get(key);
     if (existing) {
       existing.push(p);
@@ -211,7 +220,7 @@ export function groupPlansByShape(plans: QueryPlanSummary[]): QueryPlanShapeGrou
         lastSeen = h.last_seen;
       }
       if (!queryPlanHash && h.query_plan_hash) {
-        queryPlanHash = h.query_plan_hash;
+        queryPlanHash = normalizePlanHash(h.query_plan_hash);
       }
       sampleCount += h.sample_count;
       executionCount += h.execution_count;

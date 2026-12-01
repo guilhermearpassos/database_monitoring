@@ -92,6 +92,38 @@ describe('groupPlansByShape', () => {
     expect(groups[1].hasProblems).toBe(true);
     expect(groups[1].totalSpills).toBe(12);
   });
+
+  it('normalizes hex casing when grouping plan hashes', () => {
+    const base: QueryPlanSummary = {
+      plan_handle: 'h1',
+      query_plan_hash: '0x062088e703ad6736',
+      sample_count: 1,
+      has_xml: true,
+      analyzed: true,
+      missing_indexes: 0,
+      implicit_conversions: 0,
+      large_table_scans: 0,
+      has_problems: false,
+      execution_count: 10,
+      total_worker_ms: 10,
+      avg_worker_ms: 1,
+      total_elapsed_ms: 10,
+      avg_elapsed_ms: 1,
+      total_logical_reads: 10,
+      avg_logical_reads: 1,
+      total_spills: 0,
+      avg_grant_kb: 0,
+      avg_used_grant_kb: 0,
+      avg_dop: 1,
+    };
+    const groups = groupPlansByShape([
+      base,
+      { ...base, plan_handle: 'h2', query_plan_hash: '0x062088E703AD6736' },
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].queryPlanHash).toBe('0x062088E703AD6736');
+    expect(groups[0].handles).toHaveLength(2);
+  });
 });
 
 describe('diffExecutionPlans', () => {

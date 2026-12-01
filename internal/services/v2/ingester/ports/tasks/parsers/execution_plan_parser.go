@@ -656,7 +656,7 @@ func extractCompileContext(plan *ParsedExecutionPlan) *dbmv1.CompileContext {
 	}
 	qp := bestStmt.QueryPlan
 	ctx := &dbmv1.CompileContext{
-		QueryPlanHash:       strings.TrimSpace(bestStmt.QueryPlanHash),
+		QueryPlanHash:       common_domain.NormalizePlanHash(bestStmt.QueryPlanHash),
 		OptimizationLevel:   strings.TrimSpace(bestStmt.StatementOptmLevel),
 		EarlyAbortReason:    strings.TrimSpace(bestStmt.StatementOptmEarlyAbortReason),
 		CompileTimeMs:       qp.CompileTime,

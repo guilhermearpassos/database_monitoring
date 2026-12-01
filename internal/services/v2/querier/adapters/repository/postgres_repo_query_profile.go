@@ -133,11 +133,17 @@ func (p *PostgresRepo) ListQueryPlans(
 		return nil, fmt.Errorf("sample plan summary rows: %w", rowsErr)
 	}
 
-	// 3. Batch-fetch lightweight query_plans metadata (NO plan_xml loaded!)
+	// 3. Batch-fetch lightweight query_plans metadata (NO plan_xml loaded on populated rows).
+	// For pre-migration rows where query_plan_hash is NULL/empty and the handle has no hash
+	// from query_stat_sample, fall back to extracting QueryPlanHash from plan_xml in SQL.
 	handles := make([]string, 0, len(byKey))
+	missingHashHandles := make([]string, 0)
 	for _, s := range byKey {
 		if s.PlanHandle != "" {
 			handles = append(handles, s.PlanHandle)
+			if s.QueryPlanHash == "" {
+				missingHashHandles = append(missingHashHandles, s.PlanHandle)
+			}
 		}
 	}
 	if len(handles) > 0 {
@@ -148,12 +154,20 @@ func (p *PostgresRepo) ListQueryPlans(
 			       COALESCE(missing_indexes, 0),
 			       COALESCE(implicit_conversions, 0),
 			       COALESCE(large_table_scans, 0),
-			       COALESCE(has_problems, false)
+			       COALESCE(has_problems, false),
+			       COALESCE(
+			           NULLIF(query_plan_hash, ''),
+			           CASE
+			               WHEN plan_handle = ANY($3) AND plan_xml IS NOT NULL AND plan_xml <> '' THEN
+			                   substring(plan_xml FROM '(?i)QueryPlanHash="(0x[0-9A-Fa-f]+)"')
+			           END,
+			           ''
+			       ) AS query_plan_hash
 			FROM query_plans
 			WHERE target_id = $1
 			  AND plan_handle = ANY($2)
 		`
-		mRows, mErr := p.db.QueryContext(ctx, qMeta, targetID, pq.Array(handles))
+		mRows, mErr := p.db.QueryContext(ctx, qMeta, targetID, pq.Array(handles), pq.Array(missingHashHandles))
 		if mErr != nil {
 			return nil, fmt.Errorf("list query plans metadata: %w", mErr)
 		}
@@ -166,8 +180,9 @@ func (p *PostgresRepo) ListQueryPlans(
 				implConv    int32
 				largeScan   int32
 				hasProblems bool
+				planHash    string
 			)
-			if scanErr := mRows.Scan(&handle, &hasXML, &analyzed, &missingIdx, &implConv, &largeScan, &hasProblems); scanErr != nil {
+			if scanErr := mRows.Scan(&handle, &hasXML, &analyzed, &missingIdx, &implConv, &largeScan, &hasProblems, &planHash); scanErr != nil {
 				_ = mRows.Close()
 				return nil, fmt.Errorf("scan query plan metadata: %w", scanErr)
 			}
@@ -178,6 +193,9 @@ func (p *PostgresRepo) ListQueryPlans(
 				s.ImplicitConversions = implConv
 				s.LargeTableScans = largeScan
 				s.HasProblems = hasProblems
+				if s.QueryPlanHash == "" && planHash != "" {
+					s.QueryPlanHash = common_domain.NormalizePlanHash(planHash)
+				}
 			}
 		}
 		mRowsErr := mRows.Err()
