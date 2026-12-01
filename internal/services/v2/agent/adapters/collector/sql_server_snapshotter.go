@@ -41,20 +41,12 @@ type queryCounterState struct {
 	lastSeen time.Time
 }
 
-type deadlockCursorState struct {
-	fileName   string
-	fileOffset int64
-	lastTime   time.Time
-}
-
 type SqlServerSnapshotter struct {
 	db                *sqlx.DB
 	Server            common_domain.ServerMeta
 	tracer            trace.Tracer
 	metricsMu         *sync.Mutex
 	lastQueryCounters map[string]queryCounterState
-	deadlocksMu       *sync.Mutex
-	deadlockCursor    *deadlockCursorState
 	waitResolver      *WaitResourceResolver
 	lockMetrics       *LockMetricsRecorder
 }
@@ -68,8 +60,6 @@ func NewSqlServerSnapshotter(db *sqlx.DB, server common_domain.ServerMeta) *SqlS
 		lastQueryCounters: make(map[string]queryCounterState),
 		waitResolver:      NewWaitResourceResolver(sqlServerLockMetadataLookup{db: db}),
 		lockMetrics:       defaultLockMetrics,
-		deadlocksMu:       &sync.Mutex{},
-		deadlockCursor:    &deadlockCursorState{},
 	}
 }
 
@@ -1192,34 +1182,29 @@ type rawDeadlockRow struct {
 }
 
 // CollectDeadlocks reads xml_deadlock_report events from SQL Server's system_health
-// Extended Events session. It prefers the persistent event_file target using incremental
-// (file_name, file_offset) cursoring and falls back to the in-memory ring_buffer target
-// if the event_file target is unavailable.
-func (s SqlServerSnapshotter) CollectDeadlocks(ctx context.Context, databases []string) ([]*common_domain.DeadlockReport, error) {
+// Extended Events session starting from the caller-supplied persistent cursor.
+// It prefers the persistent event_file target using incremental (file_name, file_offset)
+// cursoring and falls back to the in-memory ring_buffer target if event_file is unavailable.
+// CollectDeadlocks is stateless and returns the next cursor for atomic persistence by the ingester.
+func (s SqlServerSnapshotter) CollectDeadlocks(
+	ctx context.Context,
+	databases []string,
+	cursor common_domain.DeadlockCursor,
+) ([]*common_domain.DeadlockReport, common_domain.DeadlockCursor, error) {
 	ctx, span := s.tracer.Start(ctx, "CollectDeadlocks")
 	defer span.End()
 
-	var curFile string
-	var curOffset int64
-	var curTime time.Time
-	if s.deadlocksMu != nil && s.deadlockCursor != nil {
-		s.deadlocksMu.Lock()
-		curFile = s.deadlockCursor.fileName
-		curOffset = s.deadlockCursor.fileOffset
-		curTime = s.deadlockCursor.lastTime
-		s.deadlocksMu.Unlock()
-	}
-
-	// On cold start, look back 24 hours so recent deadlocks populate immediately without scanning ancient files.
-	since := curTime
-	if since.IsZero() {
-		since = time.Now().UTC().Add(-24 * time.Hour)
+	curFile := cursor.FileName
+	curOffset := cursor.FileOffset
+	since := cursor.LastOccurredAt.UTC()
+	if cursor.LastOccurredAt.IsZero() {
+		since = time.Now().UTC().Add(-2 * time.Hour)
 	}
 
 	cursorReset := false
 	rawRows, nextFile, nextOffset, err := s.queryDeadlocksFromFileTarget(ctx, curFile, curOffset, since)
 	if err != nil && curFile != "" {
-		// Saved .xel file may have rolled over; reset cursor and retry from beginning filtered by timestamp.
+		// Saved .xel file may have rolled over; reset file cursor and retry filtered by last_occurred_at.
 		slog.WarnContext(ctx, "deadlock file target query failed, resetting cursor", "server", s.Server.Host, "file", curFile, "error", err)
 		cursorReset = true
 		rawRows, nextFile, nextOffset, err = s.queryDeadlocksFromFileTarget(ctx, "", 0, since)
@@ -1230,12 +1215,12 @@ func (s SqlServerSnapshotter) CollectDeadlocks(ctx context.Context, databases []
 		span.RecordError(err)
 		rbRows, rbErr := s.queryDeadlocksFromRingBuffer(ctx, since)
 		if rbErr != nil {
-			return nil, fmt.Errorf("collecting deadlocks (file target err: %v; ring_buffer err: %w)", err, rbErr)
+			return nil, cursor, fmt.Errorf("collecting deadlocks (file target err: %v; ring_buffer err: %w)", err, rbErr)
 		}
 		rawRows = rbRows
 	}
 
-	latestTime := curTime
+	latestTime := since
 	reports := make([]*common_domain.DeadlockReport, 0, len(rawRows))
 	if len(rawRows) > 0 {
 		parseCtx, parseSpan := s.tracer.Start(ctx, "parseDeadlockReports")
@@ -1259,22 +1244,19 @@ func (s SqlServerSnapshotter) CollectDeadlocks(ctx context.Context, databases []
 		parseSpan.End()
 	}
 
-	if s.deadlocksMu != nil && s.deadlockCursor != nil {
-		s.deadlocksMu.Lock()
-		if nextFile != "" {
-			s.deadlockCursor.fileName = nextFile
-			s.deadlockCursor.fileOffset = nextOffset
-		} else if cursorReset {
-			s.deadlockCursor.fileName = ""
-			s.deadlockCursor.fileOffset = 0
-		}
-		if !latestTime.IsZero() {
-			s.deadlockCursor.lastTime = latestTime
-		}
-		s.deadlocksMu.Unlock()
+	nextCursor := cursor
+	if nextFile != "" {
+		nextCursor.FileName = nextFile
+		nextCursor.FileOffset = nextOffset
+	} else if cursorReset {
+		nextCursor.FileName = ""
+		nextCursor.FileOffset = 0
+	}
+	if !latestTime.IsZero() {
+		nextCursor.LastOccurredAt = latestTime.UTC()
 	}
 
-	return reports, nil
+	return reports, nextCursor, nil
 }
 
 func advanceDeadlockCursor(curFile string, curOffset int64, candFile string, candOffset int64) (string, int64) {
@@ -1300,11 +1282,25 @@ func (s SqlServerSnapshotter) queryDeadlocksFromFileTarget(
 	// Omit ORDER BY so SQL Server streams rows from fn_xe_file_target_read_file
 	// without materializing NVARCHAR(MAX) event_data into a TempDB Sort worktable,
 	// bind initialFile as nvarchar(max) to avoid per-length plan cache entries,
-	// and wrap both sides of the timestamp_utc predicate in CAST(... AS datetime2(7)):
+	// and when filtering by timestamp_utc wrap both sides in CAST(... AS datetime2(7)):
 	//   1) timestamp_utc is datetime2(7) (while go-mssqldb binds time.Time as datetimeoffset(7));
 	//   2) a bare `timestamp_utc >= ...` predicate gets pushed down into the
 	//      fn_xe_file_target_read_file TVF where SQL Server mis-evaluates it and silently returns 0 rows.
-	query, queryArgs := withTraceContext(ctx, `
+	var query string
+	var queryArgs []any
+	if since.IsZero() {
+		query, queryArgs = withTraceContext(ctx, `
+SELECT
+    CAST(timestamp_utc AS datetime2(7)) AS occurred_at,
+    file_name,
+    file_offset,
+    event_data AS deadlock_xml
+FROM sys.fn_xe_file_target_read_file(N'system_health*.xel', NULL, NULLIF(?, N''), ?)
+WHERE object_name = 'xml_deadlock_report'
+OPTION (MAXDOP 1)
+`, mssql.NVarCharMax(initialFile), offsetArg)
+	} else {
+		query, queryArgs = withTraceContext(ctx, `
 SELECT
     CAST(timestamp_utc AS datetime2(7)) AS occurred_at,
     file_name,
@@ -1315,6 +1311,7 @@ WHERE object_name = 'xml_deadlock_report'
   AND CAST(timestamp_utc AS datetime2(7)) >= CAST(? AS datetime2(7))
 OPTION (MAXDOP 1)
 `, mssql.NVarCharMax(initialFile), offsetArg, since.UTC())
+	}
 	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, "", 0, err
@@ -1380,7 +1377,31 @@ OPTION (MAXDOP 1)
 func (s SqlServerSnapshotter) queryDeadlocksFromRingBuffer(ctx context.Context, since time.Time) ([]rawDeadlockRow, error) {
 	ctx, span := s.tracer.Start(ctx, "queryDeadlocksFromRingBuffer")
 	defer span.End()
-	query, queryArgs := withTraceContext(ctx, `
+	var query string
+	var queryArgs []any
+	if since.IsZero() {
+		query, queryArgs = withTraceContext(ctx, `
+WITH xe AS (
+    SELECT CAST(xet.target_data AS xml) AS target_data
+    FROM sys.dm_xe_sessions AS xs
+    INNER JOIN sys.dm_xe_session_targets AS xet
+        ON xs.address = xet.event_session_address
+    WHERE xs.name = N'system_health'
+      AND xet.target_name = N'ring_buffer'
+)
+SELECT
+    evt.value('(@timestamp)[1]', 'datetime2(7)') AS occurred_at,
+    COALESCE(
+        NULLIF(CAST(evt.query('./data/value/deadlock') AS nvarchar(max)), N''),
+        evt.value('(./data/value)[1]', 'nvarchar(max)')
+    ) AS deadlock_xml
+FROM xe
+CROSS APPLY xe.target_data.nodes('RingBufferTarget/event[@name="xml_deadlock_report"]') AS T(evt)
+ORDER BY occurred_at ASC
+OPTION (MAXDOP 1)
+`)
+	} else {
+		query, queryArgs = withTraceContext(ctx, `
 WITH xe AS (
     SELECT CAST(xet.target_data AS xml) AS target_data
     FROM sys.dm_xe_sessions AS xs
@@ -1401,6 +1422,7 @@ WHERE evt.value('(@timestamp)[1]', 'datetime2(7)') >= CAST(? AS datetime2(7))
 ORDER BY occurred_at ASC
 OPTION (MAXDOP 1)
 `, since.UTC())
+	}
 	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, err

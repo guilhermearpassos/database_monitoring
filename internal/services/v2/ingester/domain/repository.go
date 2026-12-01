@@ -50,6 +50,7 @@ type QueryMetricsRepository interface {
 }
 
 type DeadlockRepository interface {
-	SaveDeadlocks(ctx context.Context, serverMeta common_domain.ServerMeta, deadlocks []*common_domain.DeadlockReport) (int, error)
+	SaveDeadlocks(ctx context.Context, serverMeta common_domain.ServerMeta, deadlocks []*common_domain.DeadlockReport, cursor *common_domain.DeadlockCursor) (int, error)
+	GetDeadlockCursor(ctx context.Context, serverMeta common_domain.ServerMeta) (common_domain.DeadlockCursor, error)
 	PurgeDeadlocks(ctx context.Context, start time.Time, end time.Time, batchSize int) error
 }

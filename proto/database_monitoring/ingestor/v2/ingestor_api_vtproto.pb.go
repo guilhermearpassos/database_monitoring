@@ -6,12 +6,12 @@ package ingestorv2
 
 import (
 	fmt "fmt"
+	timestamp "github.com/golang/protobuf/ptypes/timestamp"
 	v1 "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/v1"
 	protohelpers "github.com/planetscale/vtprotobuf/protohelpers"
 	timestamppb "github.com/planetscale/vtprotobuf/types/known/timestamppb"
 	proto "google.golang.org/protobuf/proto"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
-	timestamppb1 "google.golang.org/protobuf/types/known/timestamppb"
 	io "io"
 )
 
@@ -1798,7 +1798,7 @@ func (m *DatabaseMetrics) UnmarshalVT(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Timestamp == nil {
-				m.Timestamp = &timestamppb1.Timestamp{}
+				m.Timestamp = &timestamp.Timestamp{}
 			}
 			if err := (*timestamppb.Timestamp)(m.Timestamp).UnmarshalVT(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -2151,7 +2151,7 @@ func (m *PlanHeader) UnmarshalVT(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Timestamp == nil {
-				m.Timestamp = &timestamppb1.Timestamp{}
+				m.Timestamp = &timestamp.Timestamp{}
 			}
 			if err := (*timestamppb.Timestamp)(m.Timestamp).UnmarshalVT(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -2759,7 +2759,7 @@ func (m *SnapshotHeader) UnmarshalVT(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Timestamp == nil {
-				m.Timestamp = &timestamppb1.Timestamp{}
+				m.Timestamp = &timestamp.Timestamp{}
 			}
 			if err := (*timestamppb.Timestamp)(m.Timestamp).UnmarshalVT(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -3587,7 +3587,7 @@ func (m *GetMissingPlansRequest) UnmarshalVT(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.From == nil {
-				m.From = &timestamppb1.Timestamp{}
+				m.From = &timestamp.Timestamp{}
 			}
 			if err := (*timestamppb.Timestamp)(m.From).UnmarshalVT(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -3623,7 +3623,7 @@ func (m *GetMissingPlansRequest) UnmarshalVT(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.To == nil {
-				m.To = &timestamppb1.Timestamp{}
+				m.To = &timestamp.Timestamp{}
 			}
 			if err := (*timestamppb.Timestamp)(m.To).UnmarshalVT(dAtA[iNdEx:postIndex]); err != nil {
 				return err

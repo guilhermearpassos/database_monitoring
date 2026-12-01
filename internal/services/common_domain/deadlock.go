@@ -2,6 +2,22 @@ package common_domain
 
 import "time"
 
+type DeadlockCursor struct {
+	FileName       string
+	FileOffset     int64
+	LastOccurredAt time.Time
+}
+
+func (c DeadlockCursor) IsZero() bool {
+	return c.FileName == "" && c.FileOffset == 0 && c.LastOccurredAt.IsZero()
+}
+
+func (c DeadlockCursor) Equal(other DeadlockCursor) bool {
+	return c.FileName == other.FileName &&
+		c.FileOffset == other.FileOffset &&
+		c.LastOccurredAt.Equal(other.LastOccurredAt)
+}
+
 type DeadlockReport struct {
 	ID            string
 	Server        ServerMeta

@@ -1,6 +1,6 @@
 syntax = "proto3";
 package database_monitoring.v2;
-option go_package = "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/v2/ingestor;ingestorv2";
+option go_package = "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/ingestor/v2;ingestorv2";
 
 import "google/protobuf/timestamp.proto";
 import "database_monitoring/v1/sample.proto";        // QuerySample
@@ -16,6 +16,7 @@ service IngestionService {
   rpc GetMissingChunks(GetMissingChunksRequest) returns (GetMissingChunksResponse);
   rpc IngestMetrics(DatabaseMetrics) returns (IngestMetricsResponse);
   rpc IngestDeadlocks(IngestDeadlocksRequest) returns (IngestDeadlocksResponse);
+  rpc GetDeadlockCursor(GetDeadlockCursorRequest) returns (GetDeadlockCursorResponse);
 
 }
 

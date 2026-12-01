@@ -232,13 +232,15 @@ func TestCollectDeadlocksIntegration_FileTargetAndIncrementalCursor(t *testing.T
 		t.Fatalf("expected incremental cursor >= (%s, %d), got (%s, %d)", latest.fileName, latest.fileOffset, incFile, incOffset)
 	}
 
-	// 3. End-to-end CollectDeadlocks starting from prev's cursor populates parsed reports
-	// and advances deadlockCursor without falling back to ring_buffer.
-	ss.deadlockCursor.fileName = prev.fileName
-	ss.deadlockCursor.fileOffset = prev.fileOffset
-	ss.deadlockCursor.lastTime = since
+	// 3. End-to-end stateless CollectDeadlocks starting from prev's cursor populates parsed reports
+	// and returns an advanced event_file cursor without mutating any in-memory state.
+	startCursor := common_domain.DeadlockCursor{
+		FileName:       prev.fileName,
+		FileOffset:     prev.fileOffset,
+		LastOccurredAt: since,
+	}
 
-	reports1, err := ss.CollectDeadlocks(ctx, nil)
+	reports1, nextCursor, err := ss.CollectDeadlocks(ctx, nil, startCursor)
 	if err != nil {
 		t.Fatalf("CollectDeadlocks #1: %v", err)
 	}
@@ -252,16 +254,16 @@ func TestCollectDeadlocksIntegration_FileTargetAndIncrementalCursor(t *testing.T
 	if r.VictimSPID == "" || r.ProcessCount < 2 {
 		t.Fatalf("expected non-empty VictimSPID and ProcessCount >= 2, got victim=%q processes=%d", r.VictimSPID, r.ProcessCount)
 	}
-	if ss.deadlockCursor.fileName == prev.fileName && ss.deadlockCursor.fileOffset == prev.fileOffset {
-		t.Fatalf("expected deadlockCursor to advance past (%s, %d)", prev.fileName, prev.fileOffset)
+	if nextCursor.FileName == prev.fileName && nextCursor.FileOffset == prev.fileOffset {
+		t.Fatalf("expected nextCursor to advance past (%s, %d)", prev.fileName, prev.fileOffset)
 	}
 
-	// 4. Immediately calling CollectDeadlocks again must not re-emit the already-consumed deadlock.
+	// 4. Immediately calling CollectDeadlocks again with nextCursor must not re-emit the already-consumed deadlock.
 	seenHashes := make(map[string]struct{}, len(reports1))
 	for _, rep := range reports1 {
 		seenHashes[rep.OccurredAt.UTC().Format(time.RFC3339Nano)+"|"+rep.XMLHash] = struct{}{}
 	}
-	reports2, err := ss.CollectDeadlocks(ctx, nil)
+	reports2, _, err := ss.CollectDeadlocks(ctx, nil, nextCursor)
 	if err != nil {
 		t.Fatalf("CollectDeadlocks #2: %v", err)
 	}

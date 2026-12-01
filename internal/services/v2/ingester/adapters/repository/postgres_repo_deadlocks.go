@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -14,11 +16,69 @@ import (
 
 var _ domain.DeadlockRepository = (*PostgresRepo)(nil)
 
-func (p *PostgresRepo) SaveDeadlocks(ctx context.Context, serverMeta common_domain.ServerMeta, deadlocks []*common_domain.DeadlockReport) (stored int, err error) {
+func (p *PostgresRepo) GetDeadlockCursor(ctx context.Context, serverMeta common_domain.ServerMeta) (common_domain.DeadlockCursor, error) {
+	ctx, span := p.tracer.Start(ctx, "GetDeadlockCursor")
+	defer span.End()
+
+	targetID, err := p.getTargetID(ctx, p.db, serverMeta.Host)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return common_domain.DeadlockCursor{}, nil
+		}
+		return common_domain.DeadlockCursor{}, fmt.Errorf("get deadlock cursor target id: %w", err)
+	}
+
+	var (
+		fileName       string
+		fileOffset     int64
+		lastOccurredAt sql.NullTime
+	)
+	err = p.db.QueryRowContext(ctx, `
+		SELECT file_name, file_offset, last_occurred_at
+		FROM deadlock_cursor
+		WHERE target_id = $1
+	`, targetID).Scan(&fileName, &fileOffset, &lastOccurredAt)
+	if err == nil {
+		var ts time.Time
+		if lastOccurredAt.Valid {
+			ts = lastOccurredAt.Time.UTC()
+		}
+		return common_domain.DeadlockCursor{
+			FileName:       fileName,
+			FileOffset:     fileOffset,
+			LastOccurredAt: ts,
+		}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return common_domain.DeadlockCursor{}, fmt.Errorf("query deadlock_cursor: %w", err)
+	}
+
+	// No persisted cursor row yet: seed from MAX(occurred_at) in deadlocks (uses idx_deadlocks_target_occurred).
+	var maxOccurredAt sql.NullTime
+	if err := p.db.QueryRowContext(ctx, `
+		SELECT MAX(occurred_at)
+		FROM deadlocks
+		WHERE target_id = $1
+	`, targetID).Scan(&maxOccurredAt); err != nil {
+		return common_domain.DeadlockCursor{}, fmt.Errorf("query max deadlock occurred_at: %w", err)
+	}
+	var ts time.Time
+	if maxOccurredAt.Valid {
+		ts = maxOccurredAt.Time.UTC()
+	}
+	return common_domain.DeadlockCursor{LastOccurredAt: ts}, nil
+}
+
+func (p *PostgresRepo) SaveDeadlocks(
+	ctx context.Context,
+	serverMeta common_domain.ServerMeta,
+	deadlocks []*common_domain.DeadlockReport,
+	cursor *common_domain.DeadlockCursor,
+) (stored int, err error) {
 	ctx, span := p.tracer.Start(ctx, "SaveDeadlocks")
 	defer span.End()
 
-	if len(deadlocks) == 0 {
+	if len(deadlocks) == 0 && cursor == nil {
 		return 0, nil
 	}
 
@@ -89,6 +149,26 @@ func (p *PostgresRepo) SaveDeadlocks(ctx context.Context, serverMeta common_doma
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			stored += int(n)
+		}
+	}
+
+	if cursor != nil {
+		var lastOcc sql.NullTime
+		if !cursor.LastOccurredAt.IsZero() {
+			lastOcc = sql.NullTime{Time: cursor.LastOccurredAt.UTC(), Valid: true}
+		}
+		const qCursor = `
+			INSERT INTO deadlock_cursor (target_id, file_name, file_offset, last_occurred_at, updated_at)
+			VALUES ($1, $2, $3, $4, NOW() AT TIME ZONE 'utc')
+			ON CONFLICT (target_id) DO UPDATE SET
+				file_name = EXCLUDED.file_name,
+				file_offset = EXCLUDED.file_offset,
+				last_occurred_at = COALESCE(EXCLUDED.last_occurred_at, deadlock_cursor.last_occurred_at),
+				updated_at = NOW() AT TIME ZONE 'utc'
+		`
+		if _, execErr := tx.ExecContext(ctx, qCursor, targetID, cursor.FileName, cursor.FileOffset, lastOcc); execErr != nil {
+			err = fmt.Errorf("upsert deadlock_cursor: %w", execErr)
+			return 0, err
 		}
 	}
 

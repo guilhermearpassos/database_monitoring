@@ -24,8 +24,8 @@ func (s *stubPlanSnapshotter) TakeSnapshot(context.Context, []string) (*common_d
 func (s *stubPlanSnapshotter) CollectQueryMetrics(context.Context, []string) ([]*common_domain.QueryMetric, error) {
 	return nil, nil
 }
-func (s *stubPlanSnapshotter) CollectDeadlocks(context.Context, []string) ([]*common_domain.DeadlockReport, error) {
-	return nil, nil
+func (s *stubPlanSnapshotter) CollectDeadlocks(_ context.Context, _ []string, cur common_domain.DeadlockCursor) ([]*common_domain.DeadlockReport, common_domain.DeadlockCursor, error) {
+	return nil, cur, nil
 }
 func (s *stubPlanSnapshotter) FetchExecutionPlans(_ context.Context, handles []string) (*collector.ExecPlanChunk, error) {
 	page := append([]string(nil), handles...)
@@ -55,7 +55,10 @@ func (c *stubPlanIngestorClient) SendSnapshot(context.Context, *common_domain.Da
 func (c *stubPlanIngestorClient) SendQueryMetrics(context.Context, []*common_domain.QueryMetric, common_domain.ServerMeta, time.Time) error {
 	return nil
 }
-func (c *stubPlanIngestorClient) SendDeadlocks(context.Context, []*common_domain.DeadlockReport, common_domain.ServerMeta) error {
+func (c *stubPlanIngestorClient) GetDeadlockCursor(context.Context, common_domain.ServerMeta) (common_domain.DeadlockCursor, error) {
+	return common_domain.DeadlockCursor{}, nil
+}
+func (c *stubPlanIngestorClient) SendDeadlocks(context.Context, []*common_domain.DeadlockReport, common_domain.ServerMeta, *common_domain.DeadlockCursor) error {
 	return nil
 }
 func (c *stubPlanIngestorClient) GetMissingPlansHandles(context.Context, common_domain.ServerMeta, time.Time, time.Time) ([]string, error) {

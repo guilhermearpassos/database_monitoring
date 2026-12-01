@@ -2,12 +2,28 @@ syntax = "proto3";
 package database_monitoring.v2;
 option go_package = "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/ingestor/v2;ingestorv2";
 
+import "google/protobuf/timestamp.proto";
 import "database_monitoring/v1/snapshot.proto";
 import "database_monitoring/v1/deadlock.proto";
+
+message DeadlockCursor {
+  string file_name = 1;
+  int64 file_offset = 2;
+  google.protobuf.Timestamp last_occurred_at = 3;
+}
+
+message GetDeadlockCursorRequest {
+  database_monitoring.v1.ServerMetadata server = 1;
+}
+
+message GetDeadlockCursorResponse {
+  DeadlockCursor cursor = 1;
+}
 
 message IngestDeadlocksRequest {
   database_monitoring.v1.ServerMetadata server = 1;
   repeated database_monitoring.v1.DeadlockReport deadlocks = 2;
+  DeadlockCursor cursor = 3;
 }
 
 message IngestDeadlocksResponse {

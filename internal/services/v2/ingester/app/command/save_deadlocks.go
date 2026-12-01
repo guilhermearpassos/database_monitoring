@@ -18,7 +18,7 @@ func NewSaveDeadlocksHandler(repo domain.DeadlockRepository) *SaveDeadlocksHandl
 	return &SaveDeadlocksHandler{repo: repo}
 }
 
-func (h *SaveDeadlocksHandler) Handle(ctx context.Context, server common_domain.ServerMeta, deadlocks []*common_domain.DeadlockReport) (int, error) {
+func (h *SaveDeadlocksHandler) Handle(ctx context.Context, server common_domain.ServerMeta, deadlocks []*common_domain.DeadlockReport, cursor *common_domain.DeadlockCursor) (int, error) {
 	if h.repo == nil {
 		return 0, fmt.Errorf("deadlock repository not configured")
 	}
@@ -42,5 +42,5 @@ func (h *SaveDeadlocksHandler) Handle(ctx context.Context, server common_domain.
 			}
 		}
 	}
-	return h.repo.SaveDeadlocks(ctx, server, deadlocks)
+	return h.repo.SaveDeadlocks(ctx, server, deadlocks, cursor)
 }

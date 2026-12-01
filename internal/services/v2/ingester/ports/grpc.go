@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // GrpcIngester is the gRPC port facade that depends on the application layer.
@@ -269,12 +270,49 @@ func (s *GrpcIngester) IngestDeadlocks(ctx context.Context, req *ingestorv2.Inge
 		}
 	}
 
+	var cursor *common_domain.DeadlockCursor
+	if pc := req.GetCursor(); pc != nil {
+		c := common_domain.DeadlockCursor{
+			FileName:   pc.GetFileName(),
+			FileOffset: pc.GetFileOffset(),
+		}
+		if ts := pc.GetLastOccurredAt(); ts != nil && ts.IsValid() {
+			c.LastOccurredAt = ts.AsTime().UTC()
+		}
+		cursor = &c
+	}
+
 	stored, err := s.app.Command.SaveDeadlocks.Handle(ctx, common_domain.ServerMeta{
 		Host: req.GetServer().GetHost(),
 		Type: req.GetServer().GetType(),
-	}, domainDeadlocks)
+	}, domainDeadlocks, cursor)
 	if err != nil {
 		return nil, err
 	}
 	return &ingestorv2.IngestDeadlocksResponse{StoredCount: int32(stored)}, nil
+}
+
+func (s *GrpcIngester) GetDeadlockCursor(ctx context.Context, req *ingestorv2.GetDeadlockCursorRequest) (*ingestorv2.GetDeadlockCursorResponse, error) {
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(
+		attribute.String("request.server.host", req.GetServer().GetHost()),
+		attribute.String("request.server.type", req.GetServer().GetType()),
+	)
+
+	cursor, err := s.app.Query.GetDeadlockCursor.Handle(ctx, common_domain.ServerMeta{
+		Host: req.GetServer().GetHost(),
+		Type: req.GetServer().GetType(),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	protoCursor := &ingestorv2.DeadlockCursor{
+		FileName:   cursor.FileName,
+		FileOffset: cursor.FileOffset,
+	}
+	if !cursor.LastOccurredAt.IsZero() {
+		protoCursor.LastOccurredAt = timestamppb.New(cursor.LastOccurredAt.UTC())
+	}
+	return &ingestorv2.GetDeadlockCursorResponse{Cursor: protoCursor}, nil
 }

@@ -150,12 +150,20 @@ func TestIngestSnapshotStream_ErrorHandling(t *testing.T) {
 }
 
 type fakeDeadlockRepo struct {
-	saved []*common_domain.DeadlockReport
+	saved  []*common_domain.DeadlockReport
+	cursor common_domain.DeadlockCursor
 }
 
-func (f *fakeDeadlockRepo) SaveDeadlocks(_ context.Context, _ common_domain.ServerMeta, deadlocks []*common_domain.DeadlockReport) (int, error) {
+func (f *fakeDeadlockRepo) SaveDeadlocks(_ context.Context, _ common_domain.ServerMeta, deadlocks []*common_domain.DeadlockReport, cursor *common_domain.DeadlockCursor) (int, error) {
 	f.saved = append(f.saved, deadlocks...)
+	if cursor != nil {
+		f.cursor = *cursor
+	}
 	return len(deadlocks), nil
+}
+
+func (f *fakeDeadlockRepo) GetDeadlockCursor(_ context.Context, _ common_domain.ServerMeta) (common_domain.DeadlockCursor, error) {
+	return f.cursor, nil
 }
 
 func (f *fakeDeadlockRepo) PurgeDeadlocks(_ context.Context, _, _ time.Time, _ int) error {
@@ -165,18 +173,24 @@ func (f *fakeDeadlockRepo) PurgeDeadlocks(_ context.Context, _, _ time.Time, _ i
 func TestIngestDeadlocks(t *testing.T) {
 	dlRepo := &fakeDeadlockRepo{}
 	svc := NewService(app.NewApplicationWithAdapters(state.NewMemoryStore(), &fakeSnapshotRepo{}, nil, dlRepo))
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	resp, err := svc.IngestDeadlocks(context.Background(), &ingestorv2.IngestDeadlocksRequest{
 		Server: &dbmv1.ServerMetadata{Host: "sql-prod", Type: "mssql"},
 		Deadlocks: []*dbmv1.DeadlockReport{
 			{
 				Id:         "dl-1",
-				OccurredAt: timestamppb.Now(),
+				OccurredAt: timestamppb.New(now),
 				XmlReport: `<deadlock>
 					<victim-list><victimProcess id="p1" /></victim-list>
 					<process-list><process id="p1" spid="55" waittime="1200" currentdbname="OrdersDB"><inputbuf>UPDATE t SET x=1</inputbuf></process></process-list>
 					<resource-list><keylock objectname="OrdersDB.dbo.T" indexname="PK_T" id="l1" mode="X"><owner-list><owner id="p1" mode="S"/></owner-list><waiter-list><waiter id="p1" mode="X" requestType="convert"/></waiter-list></keylock></resource-list>
 				</deadlock>`,
 			},
+		},
+		Cursor: &ingestorv2.DeadlockCursor{
+			FileName:       "/var/opt/mssql/log/system_health_0_1.xel",
+			FileOffset:     4096,
+			LastOccurredAt: timestamppb.New(now),
 		},
 	})
 	require.NoError(t, err)
@@ -185,4 +199,14 @@ func TestIngestDeadlocks(t *testing.T) {
 	require.Equal(t, "lock_upgrade", dlRepo.saved[0].Pattern)
 	require.Equal(t, "55", dlRepo.saved[0].VictimSPID)
 	require.NotEmpty(t, dlRepo.saved[0].Fingerprint)
+	require.Equal(t, "/var/opt/mssql/log/system_health_0_1.xel", dlRepo.cursor.FileName)
+	require.Equal(t, int64(4096), dlRepo.cursor.FileOffset)
+
+	curResp, err := svc.GetDeadlockCursor(context.Background(), &ingestorv2.GetDeadlockCursorRequest{
+		Server: &dbmv1.ServerMetadata{Host: "sql-prod", Type: "mssql"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "/var/opt/mssql/log/system_health_0_1.xel", curResp.GetCursor().GetFileName())
+	require.Equal(t, int64(4096), curResp.GetCursor().GetFileOffset())
+	require.True(t, curResp.GetCursor().GetLastOccurredAt().AsTime().Equal(now))
 }

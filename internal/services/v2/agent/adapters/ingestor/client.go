@@ -373,8 +373,34 @@ func (c *Client) SendQueryMetrics(ctx context.Context, metrics []*common_domain.
 	return nil
 }
 
-func (c *Client) SendDeadlocks(ctx context.Context, deadlocks []*common_domain.DeadlockReport, server common_domain.ServerMeta) error {
-	if len(deadlocks) == 0 {
+func (c *Client) GetDeadlockCursor(ctx context.Context, server common_domain.ServerMeta) (common_domain.DeadlockCursor, error) {
+	ctx, span := c.tracer.Start(ctx, "GetDeadlockCursor", trace.WithAttributes(
+		attribute.String("server", server.Host),
+	))
+	defer span.End()
+
+	resp, err := c.client.GetDeadlockCursor(ctx, &ingestorv2.GetDeadlockCursorRequest{
+		Server: toProtoServer(server),
+	})
+	if err != nil {
+		return common_domain.DeadlockCursor{}, fmt.Errorf("get deadlock cursor: %w", err)
+	}
+	pc := resp.GetCursor()
+	if pc == nil {
+		return common_domain.DeadlockCursor{}, nil
+	}
+	out := common_domain.DeadlockCursor{
+		FileName:   pc.GetFileName(),
+		FileOffset: pc.GetFileOffset(),
+	}
+	if ts := pc.GetLastOccurredAt(); ts != nil && ts.IsValid() {
+		out.LastOccurredAt = ts.AsTime().UTC()
+	}
+	return out, nil
+}
+
+func (c *Client) SendDeadlocks(ctx context.Context, deadlocks []*common_domain.DeadlockReport, server common_domain.ServerMeta, cursor *common_domain.DeadlockCursor) error {
+	if len(deadlocks) == 0 && cursor == nil {
 		return nil
 	}
 	ctx, span := c.tracer.Start(ctx, "SendDeadlocks", trace.WithAttributes(
@@ -388,12 +414,23 @@ func (c *Client) SendDeadlocks(ctx context.Context, deadlocks []*common_domain.D
 			protoDeadlocks = append(protoDeadlocks, pd)
 		}
 	}
-	if len(protoDeadlocks) == 0 {
+	var protoCursor *ingestorv2.DeadlockCursor
+	if cursor != nil {
+		protoCursor = &ingestorv2.DeadlockCursor{
+			FileName:   cursor.FileName,
+			FileOffset: cursor.FileOffset,
+		}
+		if !cursor.LastOccurredAt.IsZero() {
+			protoCursor.LastOccurredAt = timestamppb.New(cursor.LastOccurredAt.UTC())
+		}
+	}
+	if len(protoDeadlocks) == 0 && protoCursor == nil {
 		return nil
 	}
 	_, err := c.client.IngestDeadlocks(ctx, &ingestorv2.IngestDeadlocksRequest{
 		Server:    toProtoServer(server),
 		Deadlocks: protoDeadlocks,
+		Cursor:    protoCursor,
 	})
 	if err != nil {
 		return fmt.Errorf("ingest deadlocks: %w", err)
