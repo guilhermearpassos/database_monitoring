@@ -10,6 +10,7 @@ message ListDeadlocksRequest {
   google.protobuf.Timestamp end = 2;
   string host = 3;
   repeated string databases = 4;
+  string query_hash = 5;
 }
 
 message ListDeadlocksResponse {

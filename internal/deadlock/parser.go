@@ -24,7 +24,10 @@ const (
 type ExecutionFrame struct {
 	ProcName  string `json:"proc_name"`
 	Line      string `json:"line"`
+	StmtStart int    `json:"stmt_start,omitempty"`
+	StmtEnd   int    `json:"stmt_end,omitempty"`
 	SQLHandle string `json:"sql_handle"`
+	QueryHash string `json:"query_hash,omitempty"`
 	SQL       string `json:"sql"`
 }
 
@@ -47,6 +50,7 @@ type Process struct {
 	LoginName       string           `json:"login_name"`
 	CurrentDB       string           `json:"current_db"`
 	CurrentDBName   string           `json:"current_db_name"`
+	QueryHash       string           `json:"query_hash,omitempty"`
 	Frames          []ExecutionFrame `json:"frames"`
 	InputBuf        string           `json:"input_buf"`
 	ActiveSQL       string           `json:"active_sql"`
@@ -211,6 +215,8 @@ type rawProcess struct {
 		Frames []struct {
 			ProcName  string `xml:"procname,attr"`
 			Line      string `xml:"line,attr"`
+			StmtStart string `xml:"stmtstart,attr"`
+			StmtEnd   string `xml:"stmtend,attr"`
 			SQLHandle string `xml:"sqlhandle,attr"`
 			Text      string `xml:",chardata"`
 		} `xml:"frame"`
@@ -355,9 +361,13 @@ func ParseXML(rawXML string) (*ParsedDeadlock, error) {
 			if procName == "" {
 				procName = "adhoc"
 			}
+			stmtStart, _ := strconv.Atoi(strings.TrimSpace(f.StmtStart))
+			stmtEnd, _ := strconv.Atoi(strings.TrimSpace(f.StmtEnd))
 			frames = append(frames, ExecutionFrame{
 				ProcName:  procName,
 				Line:      strings.TrimSpace(f.Line),
+				StmtStart: stmtStart,
+				StmtEnd:   stmtEnd,
 				SQLHandle: strings.TrimSpace(f.SQLHandle),
 				SQL:       strings.TrimSpace(f.Text),
 			})

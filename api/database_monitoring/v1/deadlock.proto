@@ -18,4 +18,7 @@ message DeadlockReport {
   int64 max_wait_ms = 10;
   int32 process_count = 11;
   int32 resource_count = 12;
+  repeated string query_hashes = 13;
+  map<string, string> frame_query_hashes = 14;
+  repeated string victim_query_hashes = 15;
 }

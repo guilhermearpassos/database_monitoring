@@ -22,9 +22,10 @@ func (h ListDeadlocksHandler) Handle(
 	end time.Time,
 	host string,
 	databases []string,
+	queryHash string,
 ) ([]*common_domain.DeadlockReport, error) {
 	if h.repo == nil {
 		return []*common_domain.DeadlockReport{}, nil
 	}
-	return h.repo.ListDeadlocks(ctx, start, end, host, databases)
+	return h.repo.ListDeadlocks(ctx, start, end, host, databases, queryHash)
 }

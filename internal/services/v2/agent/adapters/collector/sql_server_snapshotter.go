@@ -1222,13 +1222,14 @@ func (s SqlServerSnapshotter) CollectDeadlocks(
 
 	latestTime := since
 	reports := make([]*common_domain.DeadlockReport, 0, len(rawRows))
+	parsedList := make([]*deadlock.ParsedDeadlock, 0, len(rawRows))
 	if len(rawRows) > 0 {
 		parseCtx, parseSpan := s.tracer.Start(ctx, "parseDeadlockReports")
 		for _, rr := range rawRows {
 			if rr.occurredAt.After(latestTime) {
 				latestTime = rr.occurredAt
 			}
-			report := buildDeadlockReport(parseCtx, s.Server, rr.occurredAt, rr.xmlReport)
+			report, parsed := buildDeadlockReport(parseCtx, s.Server, rr.occurredAt, rr.xmlReport)
 			if report == nil {
 				continue
 			}
@@ -1236,12 +1237,15 @@ func (s SqlServerSnapshotter) CollectDeadlocks(
 				continue
 			}
 			reports = append(reports, report)
+			parsedList = append(parsedList, parsed)
 		}
 		parseSpan.SetAttributes(
 			attribute.Int("raw_count", len(rawRows)),
 			attribute.Int("report_count", len(reports)),
 		)
 		parseSpan.End()
+
+		s.resolveDeadlockQueryHashes(ctx, reports, parsedList)
 	}
 
 	nextCursor := cursor
@@ -1452,10 +1456,10 @@ OPTION (MAXDOP 1)
 	return out, nil
 }
 
-func buildDeadlockReport(ctx context.Context, server common_domain.ServerMeta, occurredAt time.Time, rawXML string) *common_domain.DeadlockReport {
+func buildDeadlockReport(ctx context.Context, server common_domain.ServerMeta, occurredAt time.Time, rawXML string) (*common_domain.DeadlockReport, *deadlock.ParsedDeadlock) {
 	cleanXML := deadlock.ExtractDeadlockElement(rawXML)
 	if cleanXML == "" {
-		return nil
+		return nil, nil
 	}
 	report := &common_domain.DeadlockReport{
 		ID:         uuid.NewString(),
@@ -1477,7 +1481,144 @@ func buildDeadlockReport(ctx context.Context, server common_domain.ServerMeta, o
 		report.ProcessCount = int32(len(parsed.Processes))
 		report.ResourceCount = int32(len(parsed.Resources))
 	}
-	return report
+	return report, parsed
+}
+
+// resolveDeadlockQueryHashes enriches deadlock reports with SQL Server's canonical base64 query_hash
+// by batch-looking up distinct execution-stack sql_handle values in sys.dm_exec_query_stats.
+// Lookup errors are logged and ignored so deadlock collection never fails due to enrichment.
+func (s SqlServerSnapshotter) resolveDeadlockQueryHashes(
+	ctx context.Context,
+	reports []*common_domain.DeadlockReport,
+	parsedList []*deadlock.ParsedDeadlock,
+) {
+	if len(reports) == 0 || s.db == nil {
+		return
+	}
+	type handleEntry struct {
+		hex string
+		raw []byte
+	}
+	seenHandles := make(map[string]struct{})
+	handles := make([]handleEntry, 0)
+	for _, parsed := range parsedList {
+		if parsed == nil {
+			continue
+		}
+		for _, p := range parsed.Processes {
+			for _, f := range p.Frames {
+				norm, raw, ok := deadlock.NormalizeSQLHandleHex(f.SQLHandle)
+				if !ok {
+					continue
+				}
+				if _, dup := seenHandles[norm]; dup {
+					continue
+				}
+				seenHandles[norm] = struct{}{}
+				handles = append(handles, handleEntry{hex: norm, raw: raw})
+			}
+		}
+	}
+	if len(handles) == 0 {
+		return
+	}
+
+	ctx, span := s.tracer.Start(ctx, "resolveDeadlockQueryHashes")
+	defer span.End()
+	span.SetAttributes(attribute.Int("distinct_sql_handles", len(handles)))
+
+	byHandleOffset := make(map[string]string)
+	byHandle := make(map[string]string)
+
+	for chunk := range slices.Chunk(handles, 50) {
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, h := range chunk {
+			placeholders[i] = "?"
+			args[i] = h.raw
+		}
+		body := fmt.Sprintf(`
+SELECT qs.sql_handle, qs.statement_start_offset, qs.query_hash
+FROM sys.dm_exec_query_stats qs
+WHERE qs.sql_handle IN (%s)
+OPTION (MAXDOP 1)
+`, strings.Join(placeholders, ","))
+		query, queryArgs := withTraceContext(ctx, body, args...)
+		rows, err := s.db.QueryContext(ctx, query, queryArgs...)
+		if err != nil {
+			slog.WarnContext(ctx, "resolveDeadlockQueryHashes query failed", "server", s.Server.Host, "error", err)
+			span.RecordError(err)
+			return
+		}
+		for rows.Next() {
+			var rawHandle []byte
+			var stmtStart int
+			var rawQueryHash []byte
+			if scanErr := rows.Scan(&rawHandle, &stmtStart, &rawQueryHash); scanErr != nil {
+				continue
+			}
+			if len(rawHandle) == 0 || len(rawQueryHash) == 0 {
+				continue
+			}
+			normHex := "0x" + strings.ToLower(hex.EncodeToString(rawHandle))
+			b64Hash := base64.StdEncoding.EncodeToString(rawQueryHash)
+			byHandleOffset[fmt.Sprintf("%s:%d", normHex, stmtStart)] = b64Hash
+			if _, exists := byHandle[normHex]; !exists {
+				byHandle[normHex] = b64Hash
+			}
+		}
+		_ = rows.Close()
+	}
+
+	resolvedTotal := 0
+	for i, report := range reports {
+		parsed := parsedList[i]
+		if report == nil || parsed == nil {
+			continue
+		}
+		frameMap := make(map[string]string)
+		uniqHashes := make(map[string]struct{})
+		victimHashes := make(map[string]struct{})
+		for _, p := range parsed.Processes {
+			for _, f := range p.Frames {
+				norm, _, ok := deadlock.NormalizeSQLHandleHex(f.SQLHandle)
+				if !ok {
+					continue
+				}
+				key := fmt.Sprintf("%s:%d", norm, f.StmtStart)
+				qh := byHandleOffset[key]
+				if qh == "" {
+					qh = byHandle[norm]
+				}
+				if qh != "" {
+					frameMap[key] = qh
+					uniqHashes[qh] = struct{}{}
+					if p.IsVictim {
+						victimHashes[qh] = struct{}{}
+					}
+				}
+			}
+		}
+		if len(frameMap) > 0 {
+			report.FrameQueryHashes = frameMap
+			hashes := make([]string, 0, len(uniqHashes))
+			for qh := range uniqHashes {
+				hashes = append(hashes, qh)
+			}
+			slices.Sort(hashes)
+			report.QueryHashes = hashes
+			if len(victimHashes) > 0 {
+				vHashes := make([]string, 0, len(victimHashes))
+				for qh := range victimHashes {
+					vHashes = append(vHashes, qh)
+				}
+				slices.Sort(vHashes)
+				report.VictimQueryHashes = vHashes
+			}
+			resolvedTotal += len(hashes)
+		}
+	}
+	span.SetAttributes(attribute.Int("resolved_query_hashes", resolvedTotal))
 }
 
 func deadlockMatchesDatabases(reportDBs []string, filterDBs []string) bool {

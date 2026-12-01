@@ -201,8 +201,8 @@ const getStyles = (theme: GrafanaTheme2) => ({
 export const DeadlockDrawer: React.FC<{
   deadlock: DeadlockItem;
   onOpenSnapshotsAround: (timestampIso: string) => void;
-  onOpenPlanAnalysis: (database?: string) => void;
-  onOpenQueryMetrics: (database?: string) => void;
+  onOpenPlanAnalysis: (database?: string, queryHash?: string) => void;
+  onOpenQueryMetrics: (database?: string, queryHash?: string) => void;
 }> = ({ deadlock, onOpenSnapshotsAround, onOpenPlanAnalysis, onOpenQueryMetrics }) => {
   const styles = useStyles2(getStyles);
   const [activeTab, setActiveTab] = useState<DrawerTabId>('graph');
@@ -309,6 +309,28 @@ export const DeadlockDrawer: React.FC<{
 
             <DeadlockGraph deadlock={deadlock} />
 
+            {(deadlock.processes ?? []).some((p) => p.query_hash) && (
+              <div style={{ marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <strong style={{ fontSize: 12 }}>Involved Queries:</strong>
+                {(deadlock.processes ?? [])
+                  .filter((p) => p.query_hash)
+                  .map((p) => (
+                    <Button
+                      key={p.id}
+                      size="sm"
+                      variant={p.is_victim ? 'destructive' : 'secondary'}
+                      fill="outline"
+                      onClick={() => onOpenQueryMetrics(p.current_db_name || primaryDb, p.query_hash)}
+                    >
+                      <BarChart3 size={12} />
+                      <span style={{ marginLeft: 5 }} className={styles.mono}>
+                        SPID {p.spid} ({p.is_victim ? 'Victim' : 'Survivor'}): {p.query_hash}
+                      </span>
+                    </Button>
+                  ))}
+              </div>
+            )}
+
             {(deadlock.diagnosis?.steps ?? []).length > 0 && (
               <div style={{ marginTop: 18 }}>
                 <h4 style={{ margin: '0 0 8px 0' }}>Circular Wait Breakdown</h4>
@@ -336,9 +358,33 @@ export const DeadlockDrawer: React.FC<{
                     </strong>
                     <span style={{ marginLeft: 8, opacity: 0.75 }}>{p.client_app}</span>
                   </div>
-                  <span className={`${styles.badge} ${p.is_victim ? styles.badgeError : styles.badgeInfo}`}>
-                    {p.is_victim ? 'DEADLOCK VICTIM (1205)' : 'SURVIVOR'}
-                  </span>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    {p.query_hash && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          fill="outline"
+                          onClick={() => onOpenQueryMetrics(p.current_db_name || primaryDb, p.query_hash)}
+                        >
+                          <BarChart3 size={12} />
+                          <span style={{ marginLeft: 4 }}>Query Profile</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          fill="outline"
+                          onClick={() => onOpenPlanAnalysis(p.current_db_name || primaryDb, p.query_hash)}
+                        >
+                          <FileSearch size={12} />
+                          <span style={{ marginLeft: 4 }}>Plan Analysis</span>
+                        </Button>
+                      </>
+                    )}
+                    <span className={`${styles.badge} ${p.is_victim ? styles.badgeError : styles.badgeInfo}`}>
+                      {p.is_victim ? 'DEADLOCK VICTIM (1205)' : 'SURVIVOR'}
+                    </span>
+                  </div>
                 </div>
 
                 <div className={styles.processBody}>
@@ -381,6 +427,12 @@ export const DeadlockDrawer: React.FC<{
                         {p.tran_count} ({p.transaction_name || '-'})
                       </div>
                     </div>
+                    {p.query_hash && (
+                      <div>
+                        <div className={styles.metaLabel}>Query Hash</div>
+                        <div className={styles.metaValue}>{p.query_hash}</div>
+                      </div>
+                    )}
                   </div>
 
                   <SqlQueryCard sql={p.active_sql || p.input_buf || '(no SQL text)'} heading="Active Statement" />
@@ -391,10 +443,29 @@ export const DeadlockDrawer: React.FC<{
                         Call Stack ({p.frames.length})
                       </div>
                       {p.frames.map((f, idx) => (
-                        <div key={idx} className={styles.stackFrame}>
-                          <strong>{f.proc_name}</strong>
-                          {f.line ? ` : line ${f.line}` : ''}
-                          {f.sql_handle ? <span style={{ opacity: 0.7 }}> ({f.sql_handle})</span> : null}
+                        <div
+                          key={idx}
+                          className={styles.stackFrame}
+                          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
+                        >
+                          <div>
+                            <strong>{f.proc_name}</strong>
+                            {f.line ? ` : line ${f.line}` : ''}
+                            {f.sql_handle ? <span style={{ opacity: 0.7 }}> ({f.sql_handle})</span> : null}
+                          </div>
+                          {f.query_hash && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              fill="text"
+                              onClick={() => onOpenQueryMetrics(p.current_db_name || primaryDb, f.query_hash)}
+                            >
+                              <BarChart3 size={11} />
+                              <span style={{ marginLeft: 4 }} className={styles.mono}>
+                                {f.query_hash}
+                              </span>
+                            </Button>
+                          )}
                         </div>
                       ))}
                     </div>

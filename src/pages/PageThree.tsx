@@ -448,6 +448,15 @@ const PageThree = () => {
     );
   };
 
+  const handleOpenDeadlocks = (queryHash: string, deadlockId?: string) => {
+    navigate(
+      `${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams, {
+        queryHash: deadlockId ? null : queryHash || null,
+        deadlockId: deadlockId || null,
+      })}`
+    );
+  };
+
   const hasActiveFilters =
     selectedDatabases.length > 0 ||
     selectedIssues.length > 0 ||
@@ -688,6 +697,7 @@ const PageThree = () => {
               onOpenPlanAnalysis={handleOpenPlanAnalysis}
               onOpenSnapshots={handleOpenSnapshots}
               onOpenSnapshotSample={handleOpenSnapshotSample}
+              onOpenDeadlocks={handleOpenDeadlocks}
             />
           </div>
         </Drawer>

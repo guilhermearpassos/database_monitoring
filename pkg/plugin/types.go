@@ -517,6 +517,8 @@ type DeadlockItemDTO struct {
 	PatternOccurrences int                  `json:"pattern_occurrences"`
 	VictimSPID         string               `json:"victim_spid"`
 	Databases          []string             `json:"databases"`
+	QueryHashes        []string             `json:"query_hashes"`
+	VictimQueryHashes  []string             `json:"victim_query_hashes"`
 	MaxWaitMs          int64                `json:"max_wait_ms"`
 	Processes          []deadlock.Process   `json:"processes"`
 	Resources          []deadlock.Resource  `json:"resources"`

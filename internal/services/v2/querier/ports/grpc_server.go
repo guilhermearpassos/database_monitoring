@@ -241,8 +241,9 @@ func (s GRPCServer) ListDeadlocks(ctx context.Context, in *querierv2.ListDeadloc
 		attribute.String("request.end", in.GetEnd().AsTime().Format(time.RFC3339)),
 		attribute.String("request.host", in.GetHost()),
 		attribute.StringSlice("request.databases", in.GetDatabases()),
+		attribute.String("request.query_hash", in.GetQueryHash()),
 	)
-	rows, err := s.app.Queries.ListDeadlocks.Handle(ctx, in.GetStart().AsTime(), in.GetEnd().AsTime(), in.GetHost(), in.GetDatabases())
+	rows, err := s.app.Queries.ListDeadlocks.Handle(ctx, in.GetStart().AsTime(), in.GetEnd().AsTime(), in.GetHost(), in.GetDatabases(), in.GetQueryHash())
 	if err != nil {
 		return nil, fmt.Errorf("list deadlocks: %w", err)
 	}

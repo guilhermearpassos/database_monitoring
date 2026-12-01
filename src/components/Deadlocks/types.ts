@@ -1,7 +1,10 @@
 export interface DeadlockExecutionFrame {
   proc_name: string;
   line: string;
+  stmt_start?: number;
+  stmt_end?: number;
   sql_handle: string;
+  query_hash?: string;
   sql: string;
 }
 
@@ -24,6 +27,7 @@ export interface DeadlockProcess {
   login_name: string;
   current_db: string;
   current_db_name: string;
+  query_hash?: string;
   frames: DeadlockExecutionFrame[];
   input_buf: string;
   active_sql: string;
@@ -75,6 +79,8 @@ export interface DeadlockItem {
   pattern_occurrences: number;
   victim_spid: string;
   databases: string[];
+  query_hashes?: string[];
+  victim_query_hashes?: string[];
   max_wait_ms: number;
   processes: DeadlockProcess[];
   resources: DeadlockResource[];

@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2, TimeRange } from '@grafana/data';
 import { FetchResponse, getBackendSrv } from '@grafana/runtime';
-import { Button, Card, Grid, Tab, TabsBar, Tooltip, useStyles2 } from '@grafana/ui';
-import { Activity, Check, Copy, FileSearch } from 'lucide-react';
+import { Alert, Button, Card, Grid, LoadingPlaceholder, Tab, TabsBar, Tooltip, useStyles2 } from '@grafana/ui';
+import { Activity, Check, Copy, ExternalLink, FileSearch, ShieldAlert } from 'lucide-react';
 import { Observable } from 'rxjs';
 import {
   getMetricIssueMeta,
@@ -12,6 +12,7 @@ import {
   QueryPlansResponse,
   QueryPlanSummary,
 } from './types';
+import { DeadlockItem, DeadlocksResponse } from '../Deadlocks/types';
 import { QueryHistoryChart } from './QueryHistoryChart';
 import { QueryPlansPanel } from './QueryPlansPanel';
 import { QuerySamplesPanel } from './QuerySamplesPanel';
@@ -19,7 +20,7 @@ import { copyToClipboard, formatDurationMs } from '../../utils/sqlHelpers';
 import { SqlQueryCard } from '../SqlQueryCard';
 import { extractErrorMessage, resolveTimeRange } from '../../utils/urlState';
 
-type ProfileTab = 'plans' | 'waits' | 'samples' | 'details';
+type ProfileTab = 'plans' | 'waits' | 'samples' | 'deadlocks' | 'details';
 
 const getStyles = (theme: GrafanaTheme2) => ({
   headerActions: css`
@@ -84,6 +85,32 @@ const getStyles = (theme: GrafanaTheme2) => ({
     font-size: 11px;
     color: ${theme.colors.text.secondary};
   `,
+  dlTable: css`
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    th {
+      text-align: left;
+      padding: 6px 8px;
+      font-size: 11px;
+      text-transform: uppercase;
+      color: ${theme.colors.text.secondary};
+      border-bottom: 1px solid ${theme.colors.border.weak};
+      white-space: nowrap;
+    }
+    td {
+      padding: 6px 8px;
+      border-bottom: 1px solid ${theme.colors.border.weak};
+      vertical-align: middle;
+    }
+  `,
+  dlCard: css`
+    background: ${theme.colors.background.secondary};
+    border: 1px solid ${theme.colors.border.weak};
+    border-radius: ${theme.shape.radius.default};
+    padding: ${theme.spacing(1.5)};
+    overflow-x: auto;
+  `,
 });
 
 export const QueryMetricDrawer: React.FC<{
@@ -93,7 +120,16 @@ export const QueryMetricDrawer: React.FC<{
   onOpenPlanAnalysis: (item: QueryMetricItem) => void;
   onOpenSnapshots: (item: QueryMetricItem) => void;
   onOpenSnapshotSample?: (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') => void;
-}> = ({ metric, server, timeRange, onOpenPlanAnalysis, onOpenSnapshots, onOpenSnapshotSample }) => {
+  onOpenDeadlocks?: (queryHash: string, deadlockId?: string) => void;
+}> = ({
+  metric,
+  server,
+  timeRange,
+  onOpenPlanAnalysis,
+  onOpenSnapshots,
+  onOpenSnapshotSample,
+  onOpenDeadlocks,
+}) => {
   const styles = useStyles2(getStyles);
   const [activeTab, setActiveTab] = useState<ProfileTab>('details');
   const [highlightedShapeKey, setHighlightedShapeKey] = useState<string | null>(null);
@@ -166,6 +202,77 @@ export const QueryMetricDrawer: React.FC<{
   );
   const plansLoading = Boolean(plansReqKey) && plansState.key !== plansReqKey;
   const plansError = plansReqKey && plansState.key === plansReqKey ? plansState.error : null;
+
+  const [deadlocksState, setDeadlocksState] = useState<{
+    key: string;
+    deadlocks: DeadlockItem[];
+    error: string | null;
+  }>({ key: '', deadlocks: [], error: null });
+
+  useEffect(() => {
+    if (!plansReqKey) {
+      return;
+    }
+    let cancelled = false;
+    const params = new URLSearchParams({
+      server,
+      queryHash: metric.query_hash,
+      start: startIso,
+      end: endIso,
+    });
+    let sub: { unsubscribe: () => void } | undefined;
+    try {
+      const obs: Observable<FetchResponse<DeadlocksResponse>> = getBackendSrv().fetch({
+        url: `/api/plugins/guilhermearpassos-sqlsights-app/resources/deadlocks?${params.toString()}`,
+      });
+      sub = obs.subscribe({
+        next: (res) => {
+          if (!cancelled) {
+            setDeadlocksState({ key: plansReqKey, deadlocks: res.data?.deadlocks || [], error: null });
+          }
+        },
+        error: (err) => {
+          if (!cancelled) {
+            setDeadlocksState({
+              key: plansReqKey,
+              deadlocks: [],
+              error: extractErrorMessage(err, 'Failed to load deadlocks'),
+            });
+          }
+        },
+      });
+    } catch (err) {
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setDeadlocksState({
+            key: plansReqKey,
+            deadlocks: [],
+            error: extractErrorMessage(err, 'Failed to load deadlocks'),
+          });
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+      sub?.unsubscribe();
+    };
+  }, [server, metric.query_hash, startIso, endIso, plansReqKey]);
+
+  const queryDeadlocks = useMemo(
+    () => (plansReqKey && deadlocksState.key === plansReqKey ? deadlocksState.deadlocks : []),
+    [plansReqKey, deadlocksState]
+  );
+  const victimDeadlockCount = useMemo(
+    () =>
+      queryDeadlocks.filter(
+        (dl) =>
+          (dl.victim_query_hashes ?? []).includes(metric.query_hash) ||
+          (dl.processes ?? []).some((p) => p.is_victim && p.query_hash === metric.query_hash)
+      ).length,
+    [queryDeadlocks, metric.query_hash]
+  );
+  const deadlocksLoading = Boolean(plansReqKey) && deadlocksState.key !== plansReqKey;
+  const deadlocksError = plansReqKey && deadlocksState.key === plansReqKey ? deadlocksState.error : null;
 
   const shapes = useMemo(() => groupPlansByShape(rawPlans), [rawPlans]);
 
@@ -275,6 +382,23 @@ export const QueryMetricDrawer: React.FC<{
             {plansLoading ? '...' : `${shapes.length} / ${rawPlans.length}`}
           </div>
         </div>
+        <div
+          className={styles.kpiBox}
+          style={{ cursor: queryDeadlocks.length > 0 ? 'pointer' : undefined }}
+          onClick={() => {
+            if (queryDeadlocks.length > 0) {
+              setActiveTab('deadlocks');
+            }
+          }}
+        >
+          <div className={styles.metaLabel}>Deadlocks (Victim / Total)</div>
+          <div
+            className={styles.metaValue}
+            style={{ color: victimDeadlockCount > 0 ? '#e02f44' : queryDeadlocks.length > 0 ? '#ff9830' : undefined }}
+          >
+            {deadlocksLoading ? '...' : `${victimDeadlockCount.toLocaleString()} / ${queryDeadlocks.length.toLocaleString()}`}
+          </div>
+        </div>
       </div>
 
       {(metric.issue_flags ?? []).length > 0 && (
@@ -338,6 +462,11 @@ export const QueryMetricDrawer: React.FC<{
           active={activeTab === 'samples'}
           onChangeTab={() => setActiveTab('samples')}
         />
+        <Tab
+          label={`Deadlocks (${queryDeadlocks.length})`}
+          active={activeTab === 'deadlocks'}
+          onChangeTab={() => setActiveTab('deadlocks')}
+        />
       </TabsBar>
 
       <div className={styles.tabBody}>
@@ -377,6 +506,117 @@ export const QueryMetricDrawer: React.FC<{
             onFilterPlanHandle={setSamplePlanFilter}
             onOpenSnapshotSample={onOpenSnapshotSample}
           />
+        )}
+
+        {activeTab === 'deadlocks' && (
+          <div>
+            {deadlocksLoading ? (
+              <LoadingPlaceholder text="Loading deadlocks involving this query..." />
+            ) : deadlocksError ? (
+              <Alert title="Failed to load deadlocks" severity="error">
+                {deadlocksError}
+              </Alert>
+            ) : queryDeadlocks.length === 0 ? (
+              <Alert title="No Deadlocks Recorded" severity="info">
+                No captured Error 1205 deadlocks in the selected time range reference this query hash.
+              </Alert>
+            ) : (
+              <div className={styles.dlCard}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    marginBottom: 10,
+                  }}
+                >
+                  <strong style={{ fontSize: 13 }}>
+                    Deadlocks Involving This Query ({queryDeadlocks.length})
+                  </strong>
+                  {onOpenDeadlocks && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      fill="outline"
+                      onClick={() => onOpenDeadlocks(metric.query_hash)}
+                    >
+                      <ShieldAlert size={12} />
+                      <span style={{ marginLeft: 5 }}>Filter in Deadlocks Explorer</span>
+                    </Button>
+                  )}
+                </div>
+                <table className={styles.dlTable}>
+                  <thead>
+                    <tr>
+                      <th>Timestamp</th>
+                      <th>Role</th>
+                      <th>Pattern</th>
+                      <th>Contested Objects</th>
+                      <th style={{ textAlign: 'right' }}>Max Wait</th>
+                      {onOpenDeadlocks && <th>Graph</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {queryDeadlocks.map((dl) => {
+                      const matchingProcs = (dl.processes ?? []).filter((p) => p.query_hash === metric.query_hash);
+                      const isVictim =
+                        (dl.victim_query_hashes ?? []).includes(metric.query_hash) ||
+                        matchingProcs.some((p) => p.is_victim);
+                      const isSurvivor = matchingProcs.some((p) => !p.is_victim);
+                      const roleLabel =
+                        isVictim && isSurvivor
+                          ? 'Victim & Survivor'
+                          : isVictim
+                            ? 'Victim (1205)'
+                            : isSurvivor
+                              ? 'Survivor'
+                              : 'Participant';
+                      const objects = Array.from(
+                        new Set(
+                          (dl.resources ?? [])
+                            .map((r) => r.short_object || r.object_name)
+                            .filter(Boolean)
+                        )
+                      ).slice(0, 3);
+                      return (
+                        <tr key={dl.id}>
+                          <td className={styles.metaValue} style={{ whiteSpace: 'nowrap' }}>
+                            {new Date(dl.timestamp).toLocaleString()}
+                          </td>
+                          <td
+                            className={styles.metaValue}
+                            style={{ color: isVictim ? '#e02f44' : undefined, whiteSpace: 'nowrap' }}
+                          >
+                            {roleLabel}
+                          </td>
+                          <td>{dl.diagnosis?.pattern_label || 'Deadlock'}</td>
+                          <td className={styles.metaValue}>{objects.join(', ') || '—'}</td>
+                          <td className={styles.metaValue} style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            {formatDurationMs(dl.max_wait_ms)}
+                          </td>
+                          {onOpenDeadlocks && (
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                fill="outline"
+                                onClick={() => onOpenDeadlocks(metric.query_hash, dl.id)}
+                              >
+                                <ExternalLink size={12} />
+                                <span style={{ marginLeft: 5 }}>View Graph</span>
+                              </Button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         )}
 
         {activeTab === 'details' && (

@@ -2241,12 +2241,14 @@ func buildDeadlockItems(raw []*dbmv1.DeadlockReport, server string, dbFilter []s
 		var (
 			xmlHash     = r.GetXmlHash()
 			fingerprint = r.GetFingerprint()
-			victimSPID  = r.GetVictimSpid()
-			dbs         = r.GetDatabases()
-			maxWaitMs   = r.GetMaxWaitMs()
-			processes   = []deadlock.Process{}
-			resources   = []deadlock.Resource{}
-			diagnosis   = deadlock.Diagnosis{
+			victimSPID        = r.GetVictimSpid()
+			dbs               = r.GetDatabases()
+			queryHashes       = r.GetQueryHashes()
+			victimQueryHashes = r.GetVictimQueryHashes()
+			maxWaitMs         = r.GetMaxWaitMs()
+			processes         = []deadlock.Process{}
+			resources         = []deadlock.Resource{}
+			diagnosis         = deadlock.Diagnosis{
 				Pattern:      r.GetPattern(),
 				PatternLabel: "Deadlock",
 				Severity:     "error",
@@ -2268,12 +2270,27 @@ func buildDeadlockItems(raw []*dbmv1.DeadlockReport, server string, dbFilter []s
 			if maxWaitMs == 0 {
 				maxWaitMs = parsed.MaxWaitMs
 			}
+			appliedHashes := deadlock.ApplyQueryHashes(parsed, r.GetFrameQueryHashes())
+			if len(queryHashes) == 0 && len(appliedHashes) > 0 {
+				queryHashes = appliedHashes
+			}
+			if len(victimQueryHashes) == 0 {
+				if derivedVictims := deadlock.VictimQueryHashes(parsed); len(derivedVictims) > 0 {
+					victimQueryHashes = derivedVictims
+				}
+			}
 			processes = parsed.Processes
 			resources = parsed.Resources
 			diagnosis = parsed.Diagnosis
 		}
 		if dbs == nil {
 			dbs = []string{}
+		}
+		if queryHashes == nil {
+			queryHashes = []string{}
+		}
+		if victimQueryHashes == nil {
+			victimQueryHashes = []string{}
 		}
 		for _, db := range dbs {
 			if db != "" {
@@ -2306,9 +2323,11 @@ func buildDeadlockItems(raw []*dbmv1.DeadlockReport, server string, dbFilter []s
 			Timestamp:   r.GetOccurredAt().AsTime(),
 			XMLHash:     xmlHash,
 			Fingerprint: fingerprint,
-			VictimSPID:  victimSPID,
-			Databases:   dbs,
-			MaxWaitMs:   maxWaitMs,
+			VictimSPID:        victimSPID,
+			Databases:         dbs,
+			QueryHashes:       queryHashes,
+			VictimQueryHashes: victimQueryHashes,
+			MaxWaitMs:         maxWaitMs,
 			Processes:   processes,
 			Resources:   resources,
 			Diagnosis:   diagnosis,
@@ -2355,12 +2374,15 @@ func (a *App) handleDeadlocks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	queryHash := strings.TrimSpace(r.URL.Query().Get("queryHash"))
+
 	// Fetch unfiltered by database so AvailableDatabases reflects all databases in the window,
 	// then filter items in buildDeadlockItems (matches handlePlanAnalysis behavior).
 	resp, err := a.client.ListDeadlocks(r.Context(), &querierv2.ListDeadlocksRequest{
-		Start: timestamppb.New(start),
-		End:   timestamppb.New(end),
-		Host:  server,
+		Start:     timestamppb.New(start),
+		End:       timestamppb.New(end),
+		Host:      server,
+		QueryHash: queryHash,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

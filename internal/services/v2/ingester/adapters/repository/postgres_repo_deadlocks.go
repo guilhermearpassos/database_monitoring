@@ -3,14 +3,18 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/guilhermearpassos/database-monitoring/internal/deadlock"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/ingester/domain"
+	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 )
 
@@ -69,6 +73,131 @@ func (p *PostgresRepo) GetDeadlockCursor(ctx context.Context, serverMeta common_
 	return common_domain.DeadlockCursor{LastOccurredAt: ts}, nil
 }
 
+// enrichDeadlockHashesFromSamples fills in any unresolved deadlock frame sql_handles using
+// previously captured query_samples in Postgres (fallback when a plan was evicted from SQL Server).
+func (p *PostgresRepo) enrichDeadlockHashesFromSamples(ctx context.Context, tx *sqlx.Tx, targetID int, deadlocks []*common_domain.DeadlockReport) {
+	type frameRef struct {
+		reportIdx int
+		key       string
+		b64Handle string
+		isVictim  bool
+	}
+	var refs []frameRef
+	neededB64 := make(map[string]struct{})
+
+	for idx, d := range deadlocks {
+		if d == nil || d.XMLReport == "" {
+			continue
+		}
+		parsed, err := deadlock.ParseXML(d.XMLReport)
+		if err != nil || parsed == nil {
+			continue
+		}
+		for _, proc := range parsed.Processes {
+			for _, f := range proc.Frames {
+				norm, raw, ok := deadlock.NormalizeSQLHandleHex(f.SQLHandle)
+				if !ok {
+					continue
+				}
+				key := fmt.Sprintf("%s:%d", norm, f.StmtStart)
+				if d.FrameQueryHashes != nil && (d.FrameQueryHashes[key] != "" || d.FrameQueryHashes[norm] != "") {
+					continue
+				}
+				b64 := base64.StdEncoding.EncodeToString(raw)
+				refs = append(refs, frameRef{reportIdx: idx, key: key, b64Handle: b64, isVictim: proc.IsVictim})
+				neededB64[b64] = struct{}{}
+			}
+		}
+	}
+	if len(neededB64) == 0 {
+		return
+	}
+
+	b64List := make([]string, 0, len(neededB64))
+	for h := range neededB64 {
+		b64List = append(b64List, h)
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT ON (qs.sql_handle) qs.sql_handle, qs.query_hash
+		FROM query_samples qs
+		INNER JOIN snapshot s ON s.id = qs.snap_id
+		WHERE s.target_id = $1
+		  AND qs.sql_handle = ANY($2)
+		  AND qs.query_hash IS NOT NULL
+		  AND qs.query_hash <> ''
+		ORDER BY qs.sql_handle, qs.id DESC
+	`, targetID, pq.Array(b64List))
+	if err != nil {
+		return
+	}
+	resolvedByB64 := make(map[string]string)
+	for rows.Next() {
+		var sqlHandle, queryHash string
+		if scanErr := rows.Scan(&sqlHandle, &queryHash); scanErr == nil && queryHash != "" {
+			resolvedByB64[sqlHandle] = queryHash
+		}
+	}
+	_ = rows.Close()
+	if len(resolvedByB64) == 0 {
+		return
+	}
+
+	touched := make(map[int]struct{})
+	touchedVictims := make(map[int]map[string]struct{})
+	for _, ref := range refs {
+		qh := resolvedByB64[ref.b64Handle]
+		if qh == "" {
+			continue
+		}
+		d := deadlocks[ref.reportIdx]
+		if d.FrameQueryHashes == nil {
+			d.FrameQueryHashes = make(map[string]string)
+		}
+		d.FrameQueryHashes[ref.key] = qh
+		touched[ref.reportIdx] = struct{}{}
+		if ref.isVictim {
+			if touchedVictims[ref.reportIdx] == nil {
+				touchedVictims[ref.reportIdx] = make(map[string]struct{})
+			}
+			touchedVictims[ref.reportIdx][qh] = struct{}{}
+		}
+	}
+	for idx := range touched {
+		d := deadlocks[idx]
+		uniq := make(map[string]struct{}, len(d.QueryHashes)+len(d.FrameQueryHashes))
+		for _, h := range d.QueryHashes {
+			if h != "" {
+				uniq[h] = struct{}{}
+			}
+		}
+		for _, h := range d.FrameQueryHashes {
+			if h != "" {
+				uniq[h] = struct{}{}
+			}
+		}
+		merged := make([]string, 0, len(uniq))
+		for h := range uniq {
+			merged = append(merged, h)
+		}
+		slices.Sort(merged)
+		d.QueryHashes = merged
+
+		if vSet := touchedVictims[idx]; len(vSet) > 0 {
+			for _, h := range d.VictimQueryHashes {
+				if h != "" {
+					vSet[h] = struct{}{}
+				}
+			}
+			vMerged := make([]string, 0, len(vSet))
+			for h := range vSet {
+				vMerged = append(vMerged, h)
+			}
+			slices.Sort(vMerged)
+			d.VictimQueryHashes = vMerged
+		}
+	}
+}
+
 func (p *PostgresRepo) SaveDeadlocks(
 	ctx context.Context,
 	serverMeta common_domain.ServerMeta,
@@ -99,12 +228,17 @@ func (p *PostgresRepo) SaveDeadlocks(
 		return 0, fmt.Errorf("getOrCreateTargetID: %w", err)
 	}
 
+	if len(deadlocks) > 0 {
+		p.enrichDeadlockHashesFromSamples(ctx, tx, targetID, deadlocks)
+	}
+
 	const qIns = `
 		INSERT INTO deadlocks (
 			f_id, target_id, occurred_at, xml_hash, fingerprint, pattern,
-			databases, victim_spid, max_wait_ms, process_count, resource_count, xml_report
+			databases, victim_spid, max_wait_ms, process_count, resource_count,
+			query_hashes, victim_query_hashes, frame_query_hashes, xml_report
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15)
 		ON CONFLICT (target_id, occurred_at, xml_hash) DO NOTHING
 	`
 
@@ -124,6 +258,20 @@ func (p *PostgresRepo) SaveDeadlocks(
 		if dbs == nil {
 			dbs = []string{}
 		}
+		qHashes := d.QueryHashes
+		if qHashes == nil {
+			qHashes = []string{}
+		}
+		vHashes := d.VictimQueryHashes
+		if vHashes == nil {
+			vHashes = []string{}
+		}
+		frameJSON := "{}"
+		if len(d.FrameQueryHashes) > 0 {
+			if rawJSON, mErr := json.Marshal(d.FrameQueryHashes); mErr == nil {
+				frameJSON = string(rawJSON)
+			}
+		}
 		occurredAt := d.OccurredAt.UTC()
 		if occurredAt.IsZero() {
 			occurredAt = time.Now().UTC()
@@ -141,6 +289,9 @@ func (p *PostgresRepo) SaveDeadlocks(
 			d.MaxWaitMs,
 			d.ProcessCount,
 			d.ResourceCount,
+			pq.Array(qHashes),
+			pq.Array(vHashes),
+			frameJSON,
 			d.XMLReport,
 		)
 		if execErr != nil {
