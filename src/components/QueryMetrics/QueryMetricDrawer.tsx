@@ -92,7 +92,8 @@ export const QueryMetricDrawer: React.FC<{
   timeRange: TimeRange;
   onOpenPlanAnalysis: (item: QueryMetricItem) => void;
   onOpenSnapshots: (item: QueryMetricItem) => void;
-}> = ({ metric, server, timeRange, onOpenPlanAnalysis, onOpenSnapshots }) => {
+  onOpenSnapshotSample?: (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') => void;
+}> = ({ metric, server, timeRange, onOpenPlanAnalysis, onOpenSnapshots, onOpenSnapshotSample }) => {
   const styles = useStyles2(getStyles);
   const [activeTab, setActiveTab] = useState<ProfileTab>('details');
   const [highlightedShapeKey, setHighlightedShapeKey] = useState<string | null>(null);
@@ -374,6 +375,7 @@ export const QueryMetricDrawer: React.FC<{
             shapes={shapes}
             filterPlanHandle={samplePlanFilter}
             onFilterPlanHandle={setSamplePlanFilter}
+            onOpenSnapshotSample={onOpenSnapshotSample}
           />
         )}
 

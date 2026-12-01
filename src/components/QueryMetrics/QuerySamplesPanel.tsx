@@ -3,6 +3,7 @@ import { css } from '@emotion/css';
 import { GrafanaTheme2, TimeRange } from '@grafana/data';
 import { FetchResponse, getBackendSrv } from '@grafana/runtime';
 import { Alert, Button, LoadingPlaceholder, Tooltip, useStyles2 } from '@grafana/ui';
+import { ExternalLink } from 'lucide-react';
 import { Observable } from 'rxjs';
 import { TempoTraceLink } from '../TempoTraceLink';
 import { QueryPlanShapeGroup, QuerySamplesByHashResponse } from './types';
@@ -121,7 +122,17 @@ export const QuerySamplesPanel: React.FC<{
   shapes: QueryPlanShapeGroup[];
   filterPlanHandle: string;
   onFilterPlanHandle: (handle: string) => void;
-}> = ({ server, queryHash, timeRange, mode, shapes, filterPlanHandle, onFilterPlanHandle }) => {
+  onOpenSnapshotSample?: (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') => void;
+}> = ({
+  server,
+  queryHash,
+  timeRange,
+  mode,
+  shapes,
+  filterPlanHandle,
+  onFilterPlanHandle,
+  onOpenSnapshotSample,
+}) => {
   const styles = useStyles2(getStyles);
   const resolved = useMemo(() => resolveTimeRange(timeRange), [timeRange]);
   const startIso = resolved.from.toISOString();
@@ -405,11 +416,13 @@ export const QuerySamplesPanel: React.FC<{
               <th className={styles.num}>Elapsed</th>
               <th>Caller</th>
               <th>Tempo Trace</th>
+              {onOpenSnapshotSample && <th>Snapshot</th>}
             </tr>
           </thead>
           <tbody>
             {data.samples.map((s) => {
               const sh = shapeByHandle.get(s.plan_handle);
+              const hasBlocking = Boolean(s.is_blocked || s.is_blocker);
               return (
                 <tr key={`${s.snap_id}-${s.sample_id}`}>
                   <td className={styles.mono}>{new Date(s.timestamp).toLocaleTimeString()}</td>
@@ -440,6 +453,25 @@ export const QuerySamplesPanel: React.FC<{
                   <td className={styles.num}>{formatDurationMs(s.elapsed_ms)}</td>
                   <td className={styles.mono}>{s.program_name || s.host_name || '—'}</td>
                   <td>{s.trace_id ? <TempoTraceLink traceId={s.trace_id} /> : '—'}</td>
+                  {onOpenSnapshotSample && (
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      {s.snap_id && s.sample_id ? (
+                        <Button
+                          size="sm"
+                          variant={hasBlocking ? 'destructive' : 'secondary'}
+                          fill="outline"
+                          onClick={() =>
+                            onOpenSnapshotSample(s.snap_id, s.sample_id, hasBlocking ? 'blocking' : 'overview')
+                          }
+                        >
+                          <ExternalLink size={12} />
+                          <span style={{ marginLeft: 5 }}>{hasBlocking ? 'Blocking Chain' : 'Open Snapshot'}</span>
+                        </Button>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                  )}
                 </tr>
               );
             })}

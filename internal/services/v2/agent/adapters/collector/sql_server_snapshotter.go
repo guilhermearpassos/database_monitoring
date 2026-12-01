@@ -1300,7 +1300,10 @@ func (s SqlServerSnapshotter) queryDeadlocksFromFileTarget(
 	// Omit ORDER BY so SQL Server streams rows from fn_xe_file_target_read_file
 	// without materializing NVARCHAR(MAX) event_data into a TempDB Sort worktable,
 	// bind initialFile as nvarchar(max) to avoid per-length plan cache entries,
-	// and compare timestamp_utc directly (datetimeoffset(7)) without per-row CAST.
+	// and wrap both sides of the timestamp_utc predicate in CAST(... AS datetime2(7)):
+	//   1) timestamp_utc is datetime2(7) (while go-mssqldb binds time.Time as datetimeoffset(7));
+	//   2) a bare `timestamp_utc >= ...` predicate gets pushed down into the
+	//      fn_xe_file_target_read_file TVF where SQL Server mis-evaluates it and silently returns 0 rows.
 	query, queryArgs := withTraceContext(ctx, `
 SELECT
     CAST(timestamp_utc AS datetime2(7)) AS occurred_at,
@@ -1309,7 +1312,7 @@ SELECT
     event_data AS deadlock_xml
 FROM sys.fn_xe_file_target_read_file(N'system_health*.xel', NULL, NULLIF(?, N''), ?)
 WHERE object_name = 'xml_deadlock_report'
-  AND timestamp_utc >= ?
+  AND CAST(timestamp_utc AS datetime2(7)) >= CAST(? AS datetime2(7))
 OPTION (MAXDOP 1)
 `, mssql.NVarCharMax(initialFile), offsetArg, since.UTC())
 	rows, err := s.db.QueryContext(ctx, query, queryArgs...)
@@ -1394,7 +1397,7 @@ SELECT
     ) AS deadlock_xml
 FROM xe
 CROSS APPLY xe.target_data.nodes('RingBufferTarget/event[@name="xml_deadlock_report"]') AS T(evt)
-WHERE evt.value('(@timestamp)[1]', 'datetime2(7)') >= ?
+WHERE evt.value('(@timestamp)[1]', 'datetime2(7)') >= CAST(? AS datetime2(7))
 ORDER BY occurred_at ASC
 OPTION (MAXDOP 1)
 `, since.UTC())
