@@ -113,6 +113,8 @@ func QueryMetricToDomain(metric *dbmv1.QueryMetric) (*common_domain.QueryMetric,
 	}
 	return &common_domain.QueryMetric{
 		QueryHash:         metric.GetQueryHash(),
+		QueryPlanHash:     metric.GetQueryPlanHash(),
+		PlanHandle:        metric.GetPlanHandle(),
 		Text:              metric.GetText(),
 		Database:          common_domain.DataBaseMetadata{DatabaseID: metric.GetDb().GetDatabaseId(), DatabaseName: metric.GetDb().GetDatabaseName()},
 		LastExecutionTime: metric.GetLastExecutionTime().AsTime(),

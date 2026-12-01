@@ -196,6 +196,33 @@ func TestAggregateQueryMetricRows(t *testing.T) {
 	if second.dbID != 2 || second.counters["executionCount"] != 4 {
 		t.Fatalf("unexpected second entry: %+v", second)
 	}
+
+	t.Run("preserves distinct query_plan_hash shapes for same query_hash and db", func(t *testing.T) {
+		multi := []rawQueryMetricRow{
+			{
+				queryHash: "hashMulti", queryPlanHash: "0xAAA", planHandle: "handle1", dbID: 5, text: "SELECT 1",
+				lastExecutionTime: t1, lastElapsedTime: 100, counters: map[string]int64{"executionCount": 10},
+			},
+			{
+				queryHash: "hashMulti", queryPlanHash: "0xAAA", planHandle: "handle2", dbID: 5, text: "SELECT 1",
+				lastExecutionTime: t2, lastElapsedTime: 120, counters: map[string]int64{"executionCount": 5},
+			},
+			{
+				queryHash: "hashMulti", queryPlanHash: "0xBBB", planHandle: "handle3", dbID: 5, text: "SELECT 1",
+				lastExecutionTime: t2, lastElapsedTime: 900, counters: map[string]int64{"executionCount": 3},
+			},
+		}
+		res := aggregateQueryMetricRows(multi)
+		if len(res) != 2 {
+			t.Fatalf("expected 2 shapes, got %d", len(res))
+		}
+		if res[0].queryPlanHash != "0xAAA" || res[0].counters["executionCount"] != 15 || res[0].planHandle != "handle2" {
+			t.Fatalf("unexpected shape 0: %+v", res[0])
+		}
+		if res[1].queryPlanHash != "0xBBB" || res[1].counters["executionCount"] != 3 || res[1].planHandle != "handle3" {
+			t.Fatalf("unexpected shape 1: %+v", res[1])
+		}
+	})
 }
 
 func TestWithTraceContext(t *testing.T) {

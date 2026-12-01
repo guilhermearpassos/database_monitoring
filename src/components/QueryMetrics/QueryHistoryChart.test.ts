@@ -1,4 +1,4 @@
-import { buildQueryHistoryDataFrames } from './QueryHistoryChart';
+import { buildQueryHistoryDataFrames, buildSplitPlanDataFrames } from './QueryHistoryChart';
 import { QueryMetricsSeriesPoint } from './types';
 
 describe('buildQueryHistoryDataFrames', () => {
@@ -61,5 +61,19 @@ describe('buildQueryHistoryDataFrames', () => {
   it('builds spills bar frame', () => {
     const res = buildQueryHistoryDataFrames(samplePoints, 'spills');
     expect(res.frames[0].fields[1].values).toEqual([2, 0]);
+  });
+
+  it('builds multi-series split plan data frame for concurrent plans in same bucket', () => {
+    const splitPoints: QueryMetricsSeriesPoint[] = [
+      { ...samplePoints[0], query_plan_hash: '0xAAA', avg_worker_ms: 4 },
+      { ...samplePoints[0], query_plan_hash: '0xBBB', avg_worker_ms: 58 },
+      { ...samplePoints[1], query_plan_hash: '0xBBB', avg_worker_ms: 61 },
+    ];
+    const res = buildSplitPlanDataFrames(splitPoints, 'duration_cpu', { '0xAAA': 'S1', '0xBBB': 'S2' });
+    expect(res.unit).toBe('ms');
+    expect(res.frames).toHaveLength(1);
+    expect(res.frames[0].fields.map((f) => f.name)).toEqual(['Time', 'S1', 'S2']);
+    expect(res.frames[0].fields[1].values).toEqual([4, null]);
+    expect(res.frames[0].fields[2].values).toEqual([58, 61]);
   });
 });

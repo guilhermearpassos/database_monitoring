@@ -83,4 +83,6 @@ message QueryMetric {
   map<string, int64> counters = 6;
   map<string,double> rates = 7;
   google.protobuf.Timestamp collected_at = 8;
+  string query_plan_hash = 9;
+  string plan_handle = 10;
 }

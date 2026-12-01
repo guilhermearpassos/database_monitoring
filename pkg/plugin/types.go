@@ -12,11 +12,34 @@ type ExecutionPlan struct {
 	XmlPlan    string `json:"xml_plan"`
 }
 
+type CompiledParameterDTO struct {
+	Name          string `json:"name"`
+	CompiledValue string `json:"compiled_value"`
+	DataType      string `json:"data_type"`
+}
+
+type CompileContextDTO struct {
+	QueryPlanHash          string                 `json:"query_plan_hash,omitempty"`
+	OptimizationLevel      string                 `json:"optimization_level,omitempty"`
+	EarlyAbortReason       string                 `json:"early_abort_reason,omitempty"`
+	CompileTimeMs          int64                  `json:"compile_time_ms,omitempty"`
+	CompileCpuMs           int64                  `json:"compile_cpu_ms,omitempty"`
+	CachedPlanSizeKb       int64                  `json:"cached_plan_size_kb,omitempty"`
+	DegreeOfParallelism    int32                  `json:"degree_of_parallelism,omitempty"`
+	SerialDesiredMemoryKb  int64                  `json:"serial_desired_memory_kb,omitempty"`
+	SerialRequiredMemoryKb int64                  `json:"serial_required_memory_kb,omitempty"`
+	GrantedMemoryKb        int64                  `json:"granted_memory_kb,omitempty"`
+	MaxUsedMemoryKb        int64                  `json:"max_used_memory_kb,omitempty"`
+	SetOptions             map[string]bool        `json:"set_options,omitempty"`
+	Parameters             []CompiledParameterDTO `json:"parameters,omitempty"`
+}
+
 type ParsedExecutionPlan struct {
-	Plan       ExecutionPlan    `json:"plan"`
-	StatsUsage []StatisticsInfo `json:"stats_usage"`
-	Warnings   []PlanWarning    `json:"warnings"`
-	Nodes      []PlanNode       `json:"nodes"`
+	Plan           ExecutionPlan      `json:"plan"`
+	StatsUsage     []StatisticsInfo   `json:"stats_usage"`
+	Warnings       []PlanWarning      `json:"warnings"`
+	Nodes          []PlanNode         `json:"nodes"`
+	CompileContext *CompileContextDTO `json:"compile_context,omitempty"`
 }
 
 type PlanNode struct {
@@ -152,11 +175,41 @@ func protoParsedPlanToDomain(p *dbmv1.ParsedExecutionPlan) ParsedExecutionPlan {
 			XmlPlan:    p.Plan.XmlPlan,
 		}
 	}
+	var compileCtx *CompileContextDTO
+	if cc := p.GetCompileContext(); cc != nil {
+		params := make([]CompiledParameterDTO, 0, len(cc.GetParameters()))
+		for _, param := range cc.GetParameters() {
+			if param == nil {
+				continue
+			}
+			params = append(params, CompiledParameterDTO{
+				Name:          param.GetName(),
+				CompiledValue: param.GetCompiledValue(),
+				DataType:      param.GetDataType(),
+			})
+		}
+		compileCtx = &CompileContextDTO{
+			QueryPlanHash:          cc.GetQueryPlanHash(),
+			OptimizationLevel:      cc.GetOptimizationLevel(),
+			EarlyAbortReason:       cc.GetEarlyAbortReason(),
+			CompileTimeMs:          cc.GetCompileTimeMs(),
+			CompileCpuMs:           cc.GetCompileCpuMs(),
+			CachedPlanSizeKb:       cc.GetCachedPlanSizeKb(),
+			DegreeOfParallelism:    cc.GetDegreeOfParallelism(),
+			SerialDesiredMemoryKb:  cc.GetSerialDesiredMemoryKb(),
+			SerialRequiredMemoryKb: cc.GetSerialRequiredMemoryKb(),
+			GrantedMemoryKb:        cc.GetGrantedMemoryKb(),
+			MaxUsedMemoryKb:        cc.GetMaxUsedMemoryKb(),
+			SetOptions:             cc.GetSetOptions(),
+			Parameters:             params,
+		}
+	}
 	return ParsedExecutionPlan{
-		Plan:       execPlan,
-		StatsUsage: stats,
-		Warnings:   warns,
-		Nodes:      nodes,
+		Plan:           execPlan,
+		StatsUsage:     stats,
+		Warnings:       warns,
+		Nodes:          nodes,
+		CompileContext: compileCtx,
 	}
 }
 
@@ -363,6 +416,8 @@ type QueryMetricsResponse struct {
 
 type QueryMetricsSeriesPointDTO struct {
 	Timestamp         time.Time `json:"timestamp"`
+	QueryPlanHash     string    `json:"query_plan_hash,omitempty"`
+	PlanHandle        string    `json:"plan_handle,omitempty"`
 	ExecutionCount    int64     `json:"execution_count"`
 	TotalElapsedMs    float64   `json:"total_elapsed_ms"`
 	AvgElapsedMs      float64   `json:"avg_elapsed_ms"`
@@ -377,6 +432,80 @@ type QueryMetricsSeriesPointDTO struct {
 	AvgSpills         float64   `json:"avg_spills"`
 	AvgGrantKb        float64   `json:"avg_grant_kb"`
 	AvgUsedGrantKb    float64   `json:"avg_used_grant_kb"`
+}
+
+type QueryPlanSummaryDTO struct {
+	PlanHandle          string     `json:"plan_handle"`
+	QueryPlanHash       string     `json:"query_plan_hash"`
+	FirstSeen           *time.Time `json:"first_seen,omitempty"`
+	LastSeen            *time.Time `json:"last_seen,omitempty"`
+	SampleCount         int64      `json:"sample_count"`
+	HasXML              bool       `json:"has_xml"`
+	Analyzed            bool       `json:"analyzed"`
+	MissingIndexes      int32      `json:"missing_indexes"`
+	ImplicitConversions int32      `json:"implicit_conversions"`
+	LargeTableScans     int32      `json:"large_table_scans"`
+	HasProblems         bool       `json:"has_problems"`
+	ExecutionCount      int64      `json:"execution_count"`
+	TotalWorkerMs       float64    `json:"total_worker_ms"`
+	AvgWorkerMs         float64    `json:"avg_worker_ms"`
+	TotalElapsedMs      float64    `json:"total_elapsed_ms"`
+	AvgElapsedMs        float64    `json:"avg_elapsed_ms"`
+	TotalLogicalReads   int64      `json:"total_logical_reads"`
+	AvgLogicalReads     float64    `json:"avg_logical_reads"`
+	TotalSpills         int64      `json:"total_spills"`
+	AvgGrantKb          float64    `json:"avg_grant_kb"`
+	AvgUsedGrantKb      float64    `json:"avg_used_grant_kb"`
+	AvgDop              float64    `json:"avg_dop"`
+}
+
+type QueryPlansResponse struct {
+	Plans []QueryPlanSummaryDTO `json:"plans"`
+}
+
+type QueryWaitEventStatDTO struct {
+	WaitType    string  `json:"wait_type"`
+	SampleCount int64   `json:"sample_count"`
+	TotalWaitMs int64   `json:"total_wait_ms"`
+	AvgWaitMs   float64 `json:"avg_wait_ms"`
+	SharePct    float64 `json:"share_pct"`
+}
+
+type QueryCallerStatDTO struct {
+	ProgramName  string   `json:"program_name"`
+	LoginName    string   `json:"login_name"`
+	HostName     string   `json:"host_name"`
+	DatabaseName string   `json:"database_name"`
+	PlanHandles  []string `json:"plan_handles"`
+	SampleCount  int64    `json:"sample_count"`
+	AvgElapsedMs float64  `json:"avg_elapsed_ms"`
+}
+
+type QuerySampleBriefDTO struct {
+	SampleID    string    `json:"sample_id"`
+	SnapID      string    `json:"snap_id"`
+	Timestamp   time.Time `json:"timestamp"`
+	SessionID   string    `json:"session_id"`
+	Status      string    `json:"status"`
+	WaitEvent   string    `json:"wait_event"`
+	WaitTimeMs  int64     `json:"wait_time_ms"`
+	ElapsedMs   int64     `json:"elapsed_ms"`
+	PlanHandle  string    `json:"plan_handle"`
+	Database    string    `json:"database"`
+	ProgramName string    `json:"program_name"`
+	HostName    string    `json:"host_name"`
+	LoginName   string    `json:"login_name"`
+	IsBlocked   bool      `json:"is_blocked"`
+	IsBlocker   bool      `json:"is_blocker"`
+	BlockedBy   string    `json:"blocked_by"`
+	TraceID     string    `json:"trace_id"`
+}
+
+type QuerySamplesByHashResponse struct {
+	Samples      []QuerySampleBriefDTO   `json:"samples"`
+	WaitEvents   []QueryWaitEventStatDTO `json:"wait_events"`
+	Callers      []QueryCallerStatDTO    `json:"callers"`
+	TotalSamples int64                   `json:"total_samples"`
 }
 
 type DeadlockItemDTO struct {

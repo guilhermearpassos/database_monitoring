@@ -236,3 +236,51 @@ func TestParseExecutionPlanNodeDetails(t *testing.T) {
 		require.True(t, foundLookup, "expected Key Lookup node with Lookup=1 in param_sniffing.xml")
 	})
 }
+
+func TestParseExecutionPlanCompileContext(t *testing.T) {
+	xmlPlan := `<?xml version="1.0" encoding="utf-8"?>
+<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.539">
+  <BatchSequence>
+    <Batch>
+      <Statements>
+        <StmtSimple StatementText="SELECT * FROM dbo.Orders WHERE TenantId = @p0" StatementId="1" StatementType="SELECT" StatementSubTreeCost="19.4" StatementEstRows="482000" QueryPlanHash="0xF9C0118832AA09E1" StatementOptmLevel="FULL" StatementOptmEarlyAbortReason="TimeOut">
+          <StatementSetOptions ANSI_NULLS="true" ANSI_PADDING="true" ANSI_WARNINGS="true" ARITHABORT="false" CONCAT_NULL_YIELDS_NULL="true" NUMERIC_ROUNDABORT="false" QUOTED_IDENTIFIER="true" />
+          <QueryPlan DegreeOfParallelism="4" CachedPlanSize="192" CompileTime="44" CompileCPU="38">
+            <MemoryGrantInfo SerialRequiredMemory="1024" SerialDesiredMemory="188416" GrantedMemory="188416" MaxUsedMemory="12697" />
+            <RelOp NodeId="0" PhysicalOp="Clustered Index Scan" LogicalOp="Clustered Index Scan" EstimateRows="482000" EstimateIO="10.0" EstimateCPU="2.0" EstimatedTotalSubtreeCost="19.4">
+              <IndexScan><Object Database="[OrdersDB]" Schema="[dbo]" Table="[Orders]" Index="[PK_Orders]" /></IndexScan>
+            </RelOp>
+            <ParameterList>
+              <ColumnReference Column="@p0" ParameterDataType="int" ParameterCompiledValue="(9901)" />
+              <ColumnReference Column="@p1" ParameterDataType="varchar(20)" ParameterCompiledValue="('OPEN')" />
+            </ParameterList>
+          </QueryPlan>
+        </StmtSimple>
+      </Statements>
+    </Batch>
+  </BatchSequence>
+</ShowPlanXML>`
+
+	parsed, err := parsers.ParseExecutionPlan(xmlPlan)
+	require.NoError(t, err)
+	protoPlan, err := parsers.PlanToProto("handle-1", common_domain.ServerMeta{Host: "srv"}, parsed)
+	require.NoError(t, err)
+
+	cc := protoPlan.GetCompileContext()
+	require.NotNil(t, cc)
+	require.Equal(t, "0xF9C0118832AA09E1", cc.GetQueryPlanHash())
+	require.Equal(t, "FULL", cc.GetOptimizationLevel())
+	require.Equal(t, "TimeOut", cc.GetEarlyAbortReason())
+	require.Equal(t, int64(44), cc.GetCompileTimeMs())
+	require.Equal(t, int64(38), cc.GetCompileCpuMs())
+	require.Equal(t, int64(192), cc.GetCachedPlanSizeKb())
+	require.Equal(t, int32(4), cc.GetDegreeOfParallelism())
+	require.Equal(t, int64(188416), cc.GetGrantedMemoryKb())
+	require.Equal(t, int64(12697), cc.GetMaxUsedMemoryKb())
+	require.Equal(t, false, cc.GetSetOptions()["ARITHABORT"])
+	require.Equal(t, true, cc.GetSetOptions()["ANSI_NULLS"])
+	require.Len(t, cc.GetParameters(), 2)
+	require.Equal(t, "@p0", cc.GetParameters()[0].GetName())
+	require.Equal(t, "(9901)", cc.GetParameters()[0].GetCompiledValue())
+	require.Equal(t, "int", cc.GetParameters()[0].GetDataType())
+}

@@ -2,10 +2,12 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/guilhermearpassos/database-monitoring/internal/common/custom_errors"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain/converters"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/ingester/ports/tasks/parsers"
@@ -16,6 +18,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -211,7 +215,7 @@ func (s GRPCServer) GetQueryMetricsTimeSeries(ctx context.Context, in *querierv2
 			return nil, err
 		}
 	}
-	ret, err := s.app.Queries.GetQueryMetricsSlice.Handle(ctx, in.GetStart().AsTime(), in.GetEnd().AsTime(), in.GetHost(), in.GetSqlHandle(), interval)
+	ret, err := s.app.Queries.GetQueryMetricsSlice.HandleWithPlanSplit(ctx, in.GetStart().AsTime(), in.GetEnd().AsTime(), in.GetHost(), in.GetSqlHandle(), interval, in.GetSplitByPlan())
 	if err != nil {
 		return nil, err
 	}
@@ -250,4 +254,126 @@ func (s GRPCServer) ListDeadlocks(ctx context.Context, in *querierv2.ListDeadloc
 	}
 	span.SetAttributes(attribute.Int("response.count", len(protoItems)))
 	return &querierv2.ListDeadlocksResponse{Deadlocks: protoItems}, nil
+}
+
+func (s GRPCServer) ListQueryPlans(ctx context.Context, in *querierv2.ListQueryPlansRequest) (*querierv2.ListQueryPlansResponse, error) {
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(
+		attribute.String("request.host", in.GetHost()),
+		attribute.String("request.query_hash", in.GetQueryHash()),
+	)
+	plans, err := s.app.Queries.ListQueryPlans.Handle(ctx, in.GetStart().AsTime(), in.GetEnd().AsTime(), in.GetHost(), in.GetQueryHash())
+	if err != nil {
+		return nil, fmt.Errorf("list query plans: %w", err)
+	}
+	out := make([]*querierv2.QueryPlanSummary, 0, len(plans))
+	for _, p := range plans {
+		item := &querierv2.QueryPlanSummary{
+			PlanHandle:          p.PlanHandle,
+			QueryPlanHash:       p.QueryPlanHash,
+			SampleCount:         p.SampleCount,
+			HasXml:              p.HasXML,
+			Analyzed:            p.Analyzed,
+			MissingIndexes:      p.MissingIndexes,
+			ImplicitConversions: p.ImplicitConversions,
+			LargeTableScans:     p.LargeTableScans,
+			HasProblems:         p.HasProblems,
+			ExecutionCount:      p.ExecutionCount,
+			TotalWorkerTime:     p.TotalWorkerTime,
+			TotalElapsedTime:    p.TotalElapsedTime,
+			TotalLogicalReads:   p.TotalLogicalReads,
+			TotalSpills:         p.TotalSpills,
+			TotalGrantKb:        p.TotalGrantKb,
+			TotalUsedGrantKb:    p.TotalUsedGrantKb,
+			TotalDop:            p.TotalDop,
+		}
+		if !p.FirstSeen.IsZero() {
+			item.FirstSeen = timestamppb.New(p.FirstSeen)
+		}
+		if !p.LastSeen.IsZero() {
+			item.LastSeen = timestamppb.New(p.LastSeen)
+		}
+		out = append(out, item)
+	}
+	span.SetAttributes(attribute.Int("response.plans_count", len(out)))
+	return &querierv2.ListQueryPlansResponse{Plans: out}, nil
+}
+
+func (s GRPCServer) GetParsedExecutionPlan(ctx context.Context, in *querierv2.GetParsedExecutionPlanRequest) (*querierv2.GetParsedExecutionPlanResponse, error) {
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(
+		attribute.String("request.host", in.GetHost()),
+		attribute.String("request.plan_handle", in.GetPlanHandle()),
+		attribute.Bool("request.include_raw_xml", in.GetIncludeRawXml()),
+	)
+	if strings.TrimSpace(in.GetHost()) == "" || strings.TrimSpace(in.GetPlanHandle()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "host and plan_handle are required")
+	}
+	parsed, err := s.app.Queries.GetParsedExecutionPlan.Handle(ctx, in.GetHost(), in.GetPlanHandle(), in.GetIncludeRawXml())
+	if err != nil {
+		var notFound custom_errors.NotFoundErr
+		if errors.As(err, &notFound) {
+			return nil, status.Error(codes.NotFound, notFound.Error())
+		}
+		return nil, fmt.Errorf("get parsed execution plan: %w", err)
+	}
+	return &querierv2.GetParsedExecutionPlanResponse{ParsedPlan: parsed}, nil
+}
+
+func (s GRPCServer) ListQuerySamplesByHash(ctx context.Context, in *querierv2.ListQuerySamplesByHashRequest) (*querierv2.ListQuerySamplesByHashResponse, error) {
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(
+		attribute.String("request.host", in.GetHost()),
+		attribute.String("request.query_hash", in.GetQueryHash()),
+		attribute.String("request.plan_handle", in.GetPlanHandle()),
+		attribute.Int("request.limit", int(in.GetLimit())),
+	)
+	res, err := s.app.Queries.ListQuerySamplesByHash.Handle(
+		ctx,
+		in.GetStart().AsTime(),
+		in.GetEnd().AsTime(),
+		in.GetHost(),
+		in.GetQueryHash(),
+		in.GetPlanHandle(),
+		int(in.GetLimit()),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list query samples by hash: %w", err)
+	}
+	protoSamples := make([]*dbmv1.QuerySample, 0, len(res.Samples))
+	for _, sample := range res.Samples {
+		if ps := converters.SampleToProto(sample); ps != nil {
+			protoSamples = append(protoSamples, ps)
+		}
+	}
+	protoWaits := make([]*querierv2.QueryWaitEventStat, 0, len(res.WaitEvents))
+	for _, w := range res.WaitEvents {
+		protoWaits = append(protoWaits, &querierv2.QueryWaitEventStat{
+			WaitType:    w.WaitType,
+			SampleCount: w.SampleCount,
+			TotalWaitMs: w.TotalWaitMs,
+		})
+	}
+	protoCallers := make([]*querierv2.QueryCallerStat, 0, len(res.Callers))
+	for _, c := range res.Callers {
+		protoCallers = append(protoCallers, &querierv2.QueryCallerStat{
+			ProgramName:    c.ProgramName,
+			LoginName:      c.LoginName,
+			HostName:       c.HostName,
+			DatabaseName:   c.DatabaseName,
+			PlanHandles:    c.PlanHandles,
+			SampleCount:    c.SampleCount,
+			TotalElapsedMs: c.TotalElapsedMs,
+		})
+	}
+	span.SetAttributes(
+		attribute.Int64("response.total_samples", res.TotalSamples),
+		attribute.Int("response.samples_count", len(protoSamples)),
+	)
+	return &querierv2.ListQuerySamplesByHashResponse{
+		Samples:      protoSamples,
+		WaitEvents:   protoWaits,
+		Callers:      protoCallers,
+		TotalSamples: res.TotalSamples,
+	}, nil
 }

@@ -53,6 +53,12 @@ func (c CollectExecutionPlansTask) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("missing plans handles: %w", err)
 	}
+	if len(handles) == 0 {
+		return nil
+	}
+
+	// Collector chunks SQL Server retrieval internally; ingestor client chunks
+	// gRPC upload streaming by MaxUncompressedBytes via util.PackByMaxBytes.
 	plans, err := c.snapshotter.FetchExecutionPlans(ctx, handles)
 	if plans != nil && len(plans.Plans) > 0 {
 		_, err2 := c.ingestorClient.SendExecutionPlans(ctx, maps.Values(plans.Plans), plans.Server, ingestor.SendOptions{

@@ -684,12 +684,8 @@ func (s SqlServerSnapshotter) FetchExecutionPlans(ctx context.Context, handles [
 		raw     []byte
 	}
 	seen := make(map[string]struct{}, len(handles))
-	validHandles := make([]validHandle, 0, min(len(handles), maxPlansPerFetch))
-	rawHandles := make([][]byte, 0, min(len(handles), maxPlansPerFetch))
+	validHandles := make([]validHandle, 0, len(handles))
 	for _, handle := range handles {
-		if len(validHandles) >= maxPlansPerFetch {
-			break
-		}
 		if handle == "" {
 			continue
 		}
@@ -702,59 +698,70 @@ func (s SqlServerSnapshotter) FetchExecutionPlans(ctx context.Context, handles [
 		}
 		seen[handle] = struct{}{}
 		validHandles = append(validHandles, validHandle{encoded: handle, raw: decoded})
-		rawHandles = append(rawHandles, decoded)
 	}
-	if len(rawHandles) == 0 {
+	if len(validHandles) == 0 {
 		return &collector.ExecPlanChunk{Server: s.Server}, nil
 	}
 	span.SetAttributes(
 		attribute.Int("requested_handles", len(handles)),
-		attribute.Int("valid_handles", len(rawHandles)),
+		attribute.Int("valid_handles", len(validHandles)),
 	)
 
-	ret, err3 := s.batchFetchPlanHandles(ctx, s.db, rawHandles, s.Server)
-	if err3 != nil {
-		span.RecordError(err3)
-		fbCtx, fbSpan := s.tracer.Start(ctx, "fallbackFetchPlanHandles")
-		ret = make(map[string]*common_domain.ExecutionPlan)
-		// Fallback to 1-by-1 strategy if OPENJSON is unavailable (e.g. compat level < 130) or a single invalid handle broke the batch.
-		for _, h := range validHandles {
-			query, queryArgs := withTraceContext(fbCtx, "select query_plan from sys.dm_exec_text_query_plan(?, 0, -1) OPTION (MAXDOP 1)", h.raw)
-			row := s.db.QueryRowContext(fbCtx, query, queryArgs...)
-			if err := row.Err(); err != nil {
-				if isInvalidPlanHandleErr(err) {
-					fbSpan.RecordError(err)
-					continue
-				}
-				fbSpan.RecordError(err)
-				fbSpan.End()
-				return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, fmt.Errorf("fetch plan handle - %w", err)
-			}
-			var queryPlan *string
-			if err := row.Scan(&queryPlan); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					continue
-				}
-				if isInvalidPlanHandleErr(err) {
-					fbSpan.RecordError(err)
-					continue
-				}
-				fbSpan.RecordError(err)
-				fbSpan.End()
-				return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, fmt.Errorf("fetch plan handle scan - %w", err)
-			}
-			if queryPlan == nil {
-				continue
-			}
-			ret[h.encoded] = &common_domain.ExecutionPlan{
-				PlanHandle: h.encoded,
-				XmlData:    *queryPlan,
-				Server:     s.Server,
-			}
+	ret := make(map[string]*common_domain.ExecutionPlan, len(validHandles))
+
+	for chunk := range slices.Chunk(validHandles, maxPlansPerFetch) {
+		rawChunk := make([][]byte, len(chunk))
+		for i, h := range chunk {
+			rawChunk[i] = h.raw
 		}
-		fbSpan.SetAttributes(attribute.Int("fetched_plans", len(ret)))
-		fbSpan.End()
+		chunkRes, err3 := s.batchFetchPlanHandles(ctx, s.db, rawChunk, s.Server)
+		if err3 != nil {
+			span.RecordError(err3)
+			fbCtx, fbSpan := s.tracer.Start(ctx, "fallbackFetchPlanHandles")
+			chunkRes = make(map[string]*common_domain.ExecutionPlan)
+			// Fallback to 1-by-1 strategy if OPENJSON is unavailable (e.g. compat level < 130) or a single invalid handle broke the batch.
+			for _, h := range chunk {
+				query, queryArgs := withTraceContext(fbCtx, "select query_plan from sys.dm_exec_text_query_plan(?, 0, -1) OPTION (MAXDOP 1)", h.raw)
+				row := s.db.QueryRowContext(fbCtx, query, queryArgs...)
+				if err := row.Err(); err != nil {
+					if isInvalidPlanHandleErr(err) {
+						fbSpan.RecordError(err)
+						continue
+					}
+					fbSpan.RecordError(err)
+					fbSpan.End()
+					return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, fmt.Errorf("fetch plan handle - %w", err)
+				}
+				var queryPlan *string
+				if err := row.Scan(&queryPlan); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						continue
+					}
+					if isInvalidPlanHandleErr(err) {
+						fbSpan.RecordError(err)
+						continue
+					}
+					fbSpan.RecordError(err)
+					fbSpan.End()
+					return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, fmt.Errorf("fetch plan handle scan - %w", err)
+				}
+				if queryPlan == nil || *queryPlan == "" {
+					continue
+				}
+				chunkRes[h.encoded] = &common_domain.ExecutionPlan{
+					PlanHandle: h.encoded,
+					XmlData:    *queryPlan,
+					Server:     s.Server,
+				}
+			}
+			fbSpan.SetAttributes(attribute.Int("fetched_plans", len(chunkRes)))
+			fbSpan.End()
+		}
+		for k, v := range chunkRes {
+			ret[k] = v
+		}
 	}
+
 	span.SetAttributes(attribute.Int("fetched_plans", len(ret)))
 	return &collector.ExecPlanChunk{Server: s.Server, Plans: ret}, nil
 }
@@ -857,6 +864,8 @@ func computeQueryMetricDelta(prev, curr map[string]int64) (map[string]int64, boo
 
 type rawQueryMetricRow struct {
 	queryHash         string
+	queryPlanHash     string
+	planHandle        string
 	dbID              int
 	text              string
 	lastExecutionTime time.Time
@@ -866,6 +875,8 @@ type rawQueryMetricRow struct {
 
 type aggregatedQueryMetric struct {
 	queryHash         string
+	queryPlanHash     string
+	planHandle        string
 	dbID              int
 	text              string
 	lastExecutionTime time.Time
@@ -873,14 +884,15 @@ type aggregatedQueryMetric struct {
 	counters          map[string]int64
 }
 
-// aggregateQueryMetricRows merges per-plan dm_exec_query_stats rows that share
-// the same (query_hash, dbid) key so SQL Server does not need binary offset packing
-// or a Hash Aggregate memory grant.
+// aggregateQueryMetricRows merges dm_exec_query_stats rows that share the same
+// (query_hash, query_plan_hash, dbid) key so SQL Server does not need binary offset
+// packing or a Hash Aggregate memory grant, while preserving distinct execution plans
+// running concurrently for the same query_hash.
 func aggregateQueryMetricRows(rows []rawQueryMetricRow) []*aggregatedQueryMetric {
 	byKey := make(map[string]*aggregatedQueryMetric, len(rows))
 	ordered := make([]*aggregatedQueryMetric, 0, len(rows))
 	for _, r := range rows {
-		key := fmt.Sprintf("%s:%d", r.queryHash, r.dbID)
+		key := fmt.Sprintf("%s:%s:%d", r.queryHash, r.queryPlanHash, r.dbID)
 		agg, exists := byKey[key]
 		if !exists {
 			countersCopy := make(map[string]int64, len(r.counters))
@@ -889,6 +901,8 @@ func aggregateQueryMetricRows(rows []rawQueryMetricRow) []*aggregatedQueryMetric
 			}
 			agg = &aggregatedQueryMetric{
 				queryHash:         r.queryHash,
+				queryPlanHash:     r.queryPlanHash,
+				planHandle:        r.planHandle,
 				dbID:              r.dbID,
 				text:              r.text,
 				lastExecutionTime: r.lastExecutionTime,
@@ -907,6 +921,11 @@ func aggregateQueryMetricRows(rows []rawQueryMetricRow) []*aggregatedQueryMetric
 			if r.text != "" {
 				agg.text = r.text
 			}
+			if r.planHandle != "" {
+				agg.planHandle = r.planHandle
+			}
+		} else if agg.planHandle == "" && r.planHandle != "" {
+			agg.planHandle = r.planHandle
 		}
 		if r.lastElapsedTime > agg.lastElapsedTime {
 			agg.lastElapsedTime = r.lastElapsedTime
@@ -931,9 +950,11 @@ func (s SqlServerSnapshotter) CollectQueryMetrics(ctx context.Context, databases
 	qCtx, qSpan := s.tracer.Start(ctx, "queryDMVStats")
 	// Stream active dm_exec_query_stats rows without SQL GROUP BY, binary offset
 	// packing, or sys.databases join so SQL Server uses a warning-free, zero-memory-grant
-	// streaming plan; aggregate by (query_hash, dbid) and resolve db_name in Go.
+	// streaming plan; aggregate by (query_hash, query_plan_hash, dbid) and resolve db_name in Go.
 	query, queryArgs := withTraceContext(qCtx, `
 SELECT qs.query_hash,
+       qs.query_plan_hash,
+       qs.plan_handle,
        pa.value AS dbid,
        qs.last_execution_time,
        qs.last_elapsed_time,
@@ -987,6 +1008,8 @@ OPTION (MAXDOP 1)
 	rawRows := make([]rawQueryMetricRow, 0)
 	for rows.Next() {
 		var queryHash []byte
+		var queryPlanHash []byte
+		var planHandle []byte
 		var dbId sql.NullInt64
 		var lastExecutionTime time.Time
 		var lastElapsedTime int64
@@ -1011,6 +1034,8 @@ OPTION (MAXDOP 1)
 
 		err = rows.Scan(
 			&queryHash,
+			&queryPlanHash,
+			&planHandle,
 			&dbId,
 			&lastExecutionTime,
 			&lastElapsedTime,
@@ -1049,8 +1074,15 @@ OPTION (MAXDOP 1)
 			parsedDBID = int(dbId.Int64)
 		}
 
+		planHashHex := ""
+		if len(queryPlanHash) > 0 {
+			planHashHex = "0x" + strings.ToUpper(hex.EncodeToString(queryPlanHash))
+		}
+
 		rawRows = append(rawRows, rawQueryMetricRow{
 			queryHash:         base64.StdEncoding.EncodeToString(queryHash),
+			queryPlanHash:     planHashHex,
+			planHandle:        encodeValidPlanHandle(planHandle),
 			dbID:              parsedDBID,
 			text:              trimmedText,
 			lastExecutionTime: lastExecutionTime,
@@ -1095,7 +1127,7 @@ OPTION (MAXDOP 1)
 			continue
 		}
 
-		counterKey := fmt.Sprintf("%s:%d", agg.queryHash, agg.dbID)
+		counterKey := fmt.Sprintf("%s:%s:%d", agg.queryHash, agg.queryPlanHash, agg.dbID)
 		var prev map[string]int64
 		if s.metricsMu != nil {
 			s.metricsMu.Lock()
@@ -1115,8 +1147,10 @@ OPTION (MAXDOP 1)
 		}
 
 		ret = append(ret, &common_domain.QueryMetric{
-			QueryHash: agg.queryHash,
-			Text:      agg.text,
+			QueryHash:     agg.queryHash,
+			QueryPlanHash: agg.queryPlanHash,
+			PlanHandle:    agg.planHandle,
+			Text:          agg.text,
 			Database: common_domain.DataBaseMetadata{
 				DatabaseID:   strconv.Itoa(agg.dbID),
 				DatabaseName: dbName,

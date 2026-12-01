@@ -97,6 +97,8 @@ func QueryMetricToProto(metric *common_domain.QueryMetric) (*dbmv1.QueryMetric, 
 	}
 	return &dbmv1.QueryMetric{
 		QueryHash:             metric.QueryHash,
+		QueryPlanHash:         metric.QueryPlanHash,
+		PlanHandle:            metric.PlanHandle,
 		Text:                  metric.Text,
 		Db:                    &dbmv1.DBMetadata{DatabaseId: metric.Database.DatabaseID, DatabaseName: metric.Database.DatabaseName},
 		LastExecutionTime:     timestamppb.New(metric.LastExecutionTime),

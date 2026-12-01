@@ -11,14 +11,17 @@ type Application struct {
 }
 
 type Queries struct {
-	GetSnapshot           query.GetSnapshotHandler
-	ListServerSummary     query.ListServerSummaryHandler
-	ListSnapshotSummaries query.ListSnapshotSummariesHandler
-	GetQueryMetricsSlice  query.GetQueryMetricsSliceHandler
-	ListQueryMetrics      query.ListQueryMetricsHandler
-	GetQuerySampleDetails query.GetQuerySampleDetailsHandler
-	ListPlansWithIssues   query.ListPlansWithIssuesHandler
-	ListDeadlocks         query.ListDeadlocksHandler
+	GetSnapshot            query.GetSnapshotHandler
+	ListServerSummary      query.ListServerSummaryHandler
+	ListSnapshotSummaries  query.ListSnapshotSummariesHandler
+	GetQueryMetricsSlice   query.GetQueryMetricsSliceHandler
+	ListQueryMetrics       query.ListQueryMetricsHandler
+	GetQuerySampleDetails  query.GetQuerySampleDetailsHandler
+	ListPlansWithIssues    query.ListPlansWithIssuesHandler
+	ListDeadlocks          query.ListDeadlocksHandler
+	ListQueryPlans         query.ListQueryPlansHandler
+	GetParsedExecutionPlan query.GetParsedExecutionPlanHandler
+	ListQuerySamplesByHash query.ListQuerySamplesByHashHandler
 }
 
 type Commands struct {
@@ -31,17 +34,26 @@ func NewApplication(repo domain.SampleRepository, queryRepo domain.QueryMetricsR
 	} else if r, ok := repo.(domain.DeadlockRepository); ok {
 		dlRepo = r
 	}
+	var profileRepo domain.QueryProfileRepository
+	if r, ok := repo.(domain.QueryProfileRepository); ok {
+		profileRepo = r
+	} else if r, ok := queryRepo.(domain.QueryProfileRepository); ok {
+		profileRepo = r
+	}
 	return &Application{
 		Commands: Commands{},
 		Queries: Queries{
-			GetSnapshot:           query.NewGetSnapshotHandler(repo),
-			ListServerSummary:     query.NewListServerSummaryHandler(repo),
-			ListSnapshotSummaries: query.NewListSnapshotSummariesHandler(repo),
-			GetQueryMetricsSlice:  query.NewGetQueryMetricsSliceHandler(queryRepo),
-			ListQueryMetrics:      query.NewListQueryMetricsHandler(queryRepo),
-			GetQuerySampleDetails: query.NewGetQuerySampleDetailsHandler(repo),
-			ListPlansWithIssues:   query.NewListPlansWithIssuesHandler(repo),
-			ListDeadlocks:         query.NewListDeadlocksHandler(dlRepo),
+			GetSnapshot:            query.NewGetSnapshotHandler(repo),
+			ListServerSummary:      query.NewListServerSummaryHandler(repo),
+			ListSnapshotSummaries:  query.NewListSnapshotSummariesHandler(repo),
+			GetQueryMetricsSlice:   query.NewGetQueryMetricsSliceHandler(queryRepo),
+			ListQueryMetrics:       query.NewListQueryMetricsHandler(queryRepo),
+			GetQuerySampleDetails:  query.NewGetQuerySampleDetailsHandler(repo),
+			ListPlansWithIssues:    query.NewListPlansWithIssuesHandler(repo),
+			ListDeadlocks:          query.NewListDeadlocksHandler(dlRepo),
+			ListQueryPlans:         query.NewListQueryPlansHandler(profileRepo),
+			GetParsedExecutionPlan: query.NewGetParsedExecutionPlanHandler(repo),
+			ListQuerySamplesByHash: query.NewListQuerySamplesByHashHandler(profileRepo),
 		},
 	}
 }

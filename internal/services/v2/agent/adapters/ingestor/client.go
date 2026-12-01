@@ -61,7 +61,7 @@ func (c *Client) SendSnapshot(ctx context.Context, snap *common_domain.DataBaseS
 	defer span.End()
 	// default to ~1 MiB if not provided, with a small safety margin
 	if so.MaxUncompressedBytes <= 0 {
-		so.MaxUncompressedBytes = 900 * 1024
+		so.MaxUncompressedBytes = 900 * 4096
 	}
 
 	// First attempt: plain streaming upload
@@ -217,9 +217,9 @@ func (c *Client) SendExecutionPlans(ctx context.Context, plans []*common_domain.
 		attribute.Int("plans_count", len(plans)),
 	))
 	defer span.End()
-	// default to ~1 MiB if not provided, with a small safety margin
+	// default to ~4 MiB if not provided, with a small safety margin
 	if so.MaxUncompressedBytes <= 0 {
-		so.MaxUncompressedBytes = 900 * 1024
+		so.MaxUncompressedBytes = 900 * 4096
 	}
 
 	// First attempt: plain streaming upload

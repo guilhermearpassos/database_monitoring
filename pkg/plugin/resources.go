@@ -18,6 +18,8 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/guilhermearpassos/database-monitoring/internal/deadlock"
 	dbmv1 "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -73,6 +75,9 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/snapshotSamples", a.handleSnapshotSamples)
 	mux.HandleFunc("/queryMetrics", a.handleQueryMetrics)
 	mux.HandleFunc("/queryMetricsSeries", a.handleQueryMetricsSeries)
+	mux.HandleFunc("/queryPlans", a.handleQueryPlans)
+	mux.HandleFunc("/queryExecutionPlan", a.handleQueryExecutionPlan)
+	mux.HandleFunc("/querySamples", a.handleQuerySamples)
 	mux.HandleFunc("/deadlocks", a.handleDeadlocks)
 }
 
@@ -1951,12 +1956,15 @@ func (a *App) handleQueryMetricsSeries(w http.ResponseWriter, r *http.Request) {
 		interval = "15m"
 	}
 
+	splitByPlan := strings.EqualFold(r.URL.Query().Get("splitByPlan"), "true") || r.URL.Query().Get("splitByPlan") == "1"
+
 	resp, err := a.client.GetQueryMetricsTimeSeries(r.Context(), &querierv2.GetQueryMetricsTimeSeriesRequest{
-		Start:     timestamppb.New(start),
-		End:       timestamppb.New(end),
-		Host:      server,
-		SqlHandle: queryHash,
-		Interval:  interval,
+		Start:       timestamppb.New(start),
+		End:         timestamppb.New(end),
+		Host:        server,
+		SqlHandle:   queryHash,
+		Interval:    interval,
+		SplitByPlan: splitByPlan,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -1978,6 +1986,8 @@ func (a *App) handleQueryMetricsSeries(w http.ResponseWriter, r *http.Request) {
 
 		points = append(points, QueryMetricsSeriesPointDTO{
 			Timestamp:         m.GetCollectedAt().AsTime(),
+			QueryPlanHash:     m.GetQueryPlanHash(),
+			PlanHandle:        m.GetPlanHandle(),
 			ExecutionCount:    execCount,
 			TotalElapsedMs:    totalElapsedMs,
 			AvgElapsedMs:      totalElapsedMs / denom,
@@ -2000,6 +2010,222 @@ func (a *App) handleQueryMetricsSeries(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+}
+
+func (a *App) handleQueryPlans(w http.ResponseWriter, r *http.Request) {
+	server := r.URL.Query().Get("server")
+	queryHash := r.URL.Query().Get("queryHash")
+	if server == "" || queryHash == "" {
+		http.Error(w, "server and queryHash are required", http.StatusBadRequest)
+		return
+	}
+	start, err := time.Parse(time.RFC3339, r.URL.Query().Get("start"))
+	if err != nil {
+		start = time.Now().Add(-1 * time.Hour)
+	}
+	end, err := time.Parse(time.RFC3339, r.URL.Query().Get("end"))
+	if err != nil {
+		end = time.Now()
+	}
+
+	resp, err := a.client.ListQueryPlans(r.Context(), &querierv2.ListQueryPlansRequest{
+		Start:     timestamppb.New(start),
+		End:       timestamppb.New(end),
+		Host:      server,
+		QueryHash: queryHash,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	out := make([]QueryPlanSummaryDTO, 0, len(resp.GetPlans()))
+	for _, p := range resp.GetPlans() {
+		if p == nil {
+			continue
+		}
+		execs := p.GetExecutionCount()
+		denom := float64(execs)
+		if denom <= 0 {
+			denom = 1
+		}
+		totalWorkerMs := float64(p.GetTotalWorkerTime()) / 1000.0
+		totalElapsedMs := float64(p.GetTotalElapsedTime()) / 1000.0
+		item := QueryPlanSummaryDTO{
+			PlanHandle:          p.GetPlanHandle(),
+			QueryPlanHash:       p.GetQueryPlanHash(),
+			SampleCount:         p.GetSampleCount(),
+			HasXML:              p.GetHasXml(),
+			Analyzed:            p.GetAnalyzed(),
+			MissingIndexes:      p.GetMissingIndexes(),
+			ImplicitConversions: p.GetImplicitConversions(),
+			LargeTableScans:     p.GetLargeTableScans(),
+			HasProblems:         p.GetHasProblems(),
+			ExecutionCount:      execs,
+			TotalWorkerMs:       totalWorkerMs,
+			AvgWorkerMs:         totalWorkerMs / denom,
+			TotalElapsedMs:      totalElapsedMs,
+			AvgElapsedMs:        totalElapsedMs / denom,
+			TotalLogicalReads:   p.GetTotalLogicalReads(),
+			AvgLogicalReads:     float64(p.GetTotalLogicalReads()) / denom,
+			TotalSpills:         p.GetTotalSpills(),
+			AvgGrantKb:          float64(p.GetTotalGrantKb()) / denom,
+			AvgUsedGrantKb:      float64(p.GetTotalUsedGrantKb()) / denom,
+			AvgDop:              float64(p.GetTotalDop()) / denom,
+		}
+		if p.GetFirstSeen() != nil {
+			t := p.GetFirstSeen().AsTime()
+			item.FirstSeen = &t
+		}
+		if p.GetLastSeen() != nil {
+			t := p.GetLastSeen().AsTime()
+			item.LastSeen = &t
+		}
+		out = append(out, item)
+	}
+	writeJSON(w, QueryPlansResponse{Plans: out})
+}
+
+func (a *App) handleQueryExecutionPlan(w http.ResponseWriter, r *http.Request) {
+	server := r.URL.Query().Get("server")
+	planHandle := r.URL.Query().Get("planHandle")
+	if server == "" || planHandle == "" {
+		http.Error(w, "server and planHandle are required", http.StatusBadRequest)
+		return
+	}
+	includeRaw := strings.EqualFold(r.URL.Query().Get("includeRawXml"), "true") || r.URL.Query().Get("includeRawXml") == "1"
+
+	resp, err := a.client.GetParsedExecutionPlan(r.Context(), &querierv2.GetParsedExecutionPlanRequest{
+		Host:          server,
+		PlanHandle:    planHandle,
+		IncludeRawXml: includeRaw,
+	})
+	if err != nil {
+		if st, ok := status.FromError(err); ok && st.Code() == codes.NotFound {
+			http.Error(w, st.Message(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, protoParsedPlanToDomain(resp.GetParsedPlan()))
+}
+
+func (a *App) handleQuerySamples(w http.ResponseWriter, r *http.Request) {
+	server := r.URL.Query().Get("server")
+	queryHash := r.URL.Query().Get("queryHash")
+	if server == "" || queryHash == "" {
+		http.Error(w, "server and queryHash are required", http.StatusBadRequest)
+		return
+	}
+	start, err := time.Parse(time.RFC3339, r.URL.Query().Get("start"))
+	if err != nil {
+		start = time.Now().Add(-1 * time.Hour)
+	}
+	end, err := time.Parse(time.RFC3339, r.URL.Query().Get("end"))
+	if err != nil {
+		end = time.Now()
+	}
+	planHandle := r.URL.Query().Get("planHandle")
+	limit := 100
+	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
+		if parsed, parseErr := strconv.Atoi(rawLimit); parseErr == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	resp, err := a.client.ListQuerySamplesByHash(r.Context(), &querierv2.ListQuerySamplesByHashRequest{
+		Start:      timestamppb.New(start),
+		End:        timestamppb.New(end),
+		Host:       server,
+		QueryHash:  queryHash,
+		PlanHandle: planHandle,
+		Limit:      int32(limit),
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	samples := make([]QuerySampleBriefDTO, 0, len(resp.GetSamples()))
+	for _, s := range resp.GetSamples() {
+		if s == nil {
+			continue
+		}
+		samples = append(samples, QuerySampleBriefDTO{
+			SampleID:    s.GetId(),
+			SnapID:      s.GetSnapInfo().GetId(),
+			Timestamp:   s.GetSnapInfo().GetTimestamp().AsTime(),
+			SessionID:   s.GetSession().GetSessionId(),
+			Status:      s.GetStatus(),
+			WaitEvent:   s.GetWaitInfo().GetWaitType(),
+			WaitTimeMs:  s.GetWaitInfo().GetWaitTime(),
+			ElapsedMs:   s.GetTimeElapsedMillis(),
+			PlanHandle:  s.GetPlanHandle(),
+			Database:    s.GetDb().GetDatabaseName(),
+			ProgramName: s.GetSession().GetProgramName(),
+			HostName:    s.GetSession().GetHost(),
+			LoginName:   s.GetSession().GetLoginName(),
+			IsBlocked:   s.GetBlocked(),
+			IsBlocker:   s.GetBlocker(),
+			BlockedBy:   s.GetBlockInfo().GetBlockedBy(),
+			TraceID:     s.GetContext().GetTraceId(),
+		})
+	}
+
+	totalSamples := resp.GetTotalSamples()
+	waits := make([]QueryWaitEventStatDTO, 0, len(resp.GetWaitEvents()))
+	for _, we := range resp.GetWaitEvents() {
+		if we == nil {
+			continue
+		}
+		avgWait := 0.0
+		if we.GetSampleCount() > 0 {
+			avgWait = float64(we.GetTotalWaitMs()) / float64(we.GetSampleCount())
+		}
+		share := 0.0
+		if totalSamples > 0 {
+			share = (float64(we.GetSampleCount()) / float64(totalSamples)) * 100.0
+		}
+		waits = append(waits, QueryWaitEventStatDTO{
+			WaitType:    we.GetWaitType(),
+			SampleCount: we.GetSampleCount(),
+			TotalWaitMs: we.GetTotalWaitMs(),
+			AvgWaitMs:   avgWait,
+			SharePct:    share,
+		})
+	}
+
+	callers := make([]QueryCallerStatDTO, 0, len(resp.GetCallers()))
+	for _, c := range resp.GetCallers() {
+		if c == nil {
+			continue
+		}
+		avgElapsed := 0.0
+		if c.GetSampleCount() > 0 {
+			avgElapsed = float64(c.GetTotalElapsedMs()) / float64(c.GetSampleCount())
+		}
+		handles := c.GetPlanHandles()
+		if handles == nil {
+			handles = []string{}
+		}
+		callers = append(callers, QueryCallerStatDTO{
+			ProgramName:  c.GetProgramName(),
+			LoginName:    c.GetLoginName(),
+			HostName:     c.GetHostName(),
+			DatabaseName: c.GetDatabaseName(),
+			PlanHandles:  handles,
+			SampleCount:  c.GetSampleCount(),
+			AvgElapsedMs: avgElapsed,
+		})
+	}
+
+	writeJSON(w, QuerySamplesByHashResponse{
+		Samples:      samples,
+		WaitEvents:   waits,
+		Callers:      callers,
+		TotalSamples: totalSamples,
+	})
 }
 
 func buildDeadlockItems(raw []*dbmv1.DeadlockReport, server string, dbFilter []string) ([]DeadlockItemDTO, []string) {
