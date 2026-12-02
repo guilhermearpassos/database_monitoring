@@ -1,0 +1,232 @@
+name: Bump Version
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump type (non-beta allowed only on master)'
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+          - beta
+          - custom
+      custom_version:
+        description: 'Exact version without leading v (e.g. 2.1.0-b1). Only used when bump=custom.'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bump-version-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Bump version and tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          # Use a PAT (RELEASE_TOKEN) with contents:write if you want the pushed tag
+          # to automatically trigger downstream workflows (release.yml, docker-publish.yml).
+          # Falls back to GITHUB_TOKEN otherwise.
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Calculate and validate next version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const { execSync } = require('child_process');
+
+          const ref = process.env.GITHUB_REF || '';
+          if (!ref.startsWith('refs/heads/')) {
+            console.error(`Error: Workflow must be run on a branch (got ref: "${ref}").`);
+            process.exit(1);
+          }
+          const branch = ref.slice('refs/heads/'.length);
+
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const currentVersion = pkg.version;
+          const semverRe = /^(\d+)\.(\d+)\.(\d+)(?:-b(\d+))?$/;
+          const curMatch = semverRe.exec(currentVersion);
+          if (!curMatch) {
+            console.error(`Error: Unsupported current version in package.json: "${currentVersion}".`);
+            process.exit(1);
+          }
+
+          const major = Number(curMatch[1]);
+          const minor = Number(curMatch[2]);
+          const patch = Number(curMatch[3]);
+          const curBeta = curMatch[4] !== undefined ? Number(curMatch[4]) : null;
+
+          const existingTags = execSync("git tag --list 'v*'", { encoding: 'utf8' })
+            .split(/\r?\n/)
+            .map((t) => t.trim())
+            .filter(Boolean);
+          const tagSet = new Set(existingTags);
+
+          const bump = process.env.BUMP;
+          let newVersion;
+
+          switch (bump) {
+            case 'patch':
+              newVersion = curBeta !== null
+                ? `${major}.${minor}.${patch}`
+                : `${major}.${minor}.${patch + 1}`;
+              break;
+            case 'minor':
+              newVersion = curBeta !== null && patch === 0
+                ? `${major}.${minor}.0`
+                : `${major}.${minor + 1}.0`;
+              break;
+            case 'major':
+              newVersion = curBeta !== null && minor === 0 && patch === 0
+                ? `${major}.0.0`
+                : `${major + 1}.0.0`;
+              break;
+            case 'beta': {
+              const base = curBeta !== null
+                ? `${major}.${minor}.${patch}`
+                : `${major}.${minor}.${patch + 1}`;
+              const escapedBase = base.replace(/\./g, '\\.');
+              const betaTagRe = new RegExp(`^v${escapedBase}-b(\\d+)$`);
+              let maxBeta = curBeta !== null ? curBeta : 0;
+              for (const tag of existingTags) {
+                const m = betaTagRe.exec(tag);
+                if (m) {
+                  const n = Number(m[1]);
+                  if (n > maxBeta) {
+                    maxBeta = n;
+                  }
+                }
+              }
+              newVersion = `${base}-b${maxBeta + 1}`;
+              break;
+            }
+            case 'custom': {
+              const raw = (process.env.CUSTOM_VERSION || '').trim().replace(/^v/, '');
+              if (!semverRe.test(raw)) {
+                console.error(
+                  `Error: custom_version ("${process.env.CUSTOM_VERSION}") must match X.Y.Z or X.Y.Z-bN (e.g. 2.1.0 or 2.1.0-b1).`
+                );
+                process.exit(1);
+              }
+              newVersion = raw;
+              break;
+            }
+            default:
+              console.error(`Error: Unknown bump type "${bump}".`);
+              process.exit(1);
+          }
+
+          const isBeta = /-b\d+$/.test(newVersion);
+          if (!isBeta && branch !== 'master') {
+            console.error(
+              `Error: Non-beta version "${newVersion}" is only allowed on the "master" branch (current branch: "${branch}"). ` +
+              `Use bump="beta" or a beta custom_version (e.g. X.Y.Z-b1) on non-master branches.`
+            );
+            process.exit(1);
+          }
+
+          if (newVersion === currentVersion) {
+            console.error(`Error: New version "${newVersion}" is identical to current version.`);
+            process.exit(1);
+          }
+
+          const tag = `v${newVersion}`;
+          if (tagSet.has(tag)) {
+            console.error(`Error: Tag "${tag}" already exists.`);
+            process.exit(1);
+          }
+
+          console.log(`Branch: ${branch}`);
+          console.log(`Version: ${currentVersion} -> ${newVersion} (tag: ${tag}, beta: ${isBeta})`);
+
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            [
+              `branch=${branch}`,
+              `current_version=${currentVersion}`,
+              `new_version=${newVersion}`,
+              `tag=${tag}`,
+              `is_beta=${isBeta}`,
+              '',
+            ].join('\n')
+          );
+          EOF
+
+      - name: Bump version in package.json, package-lock.json, and docker-compose.yml
+        env:
+          NEW_VERSION: ${{ steps.version.outputs.new_version }}
+        run: |
+          npm version "${NEW_VERSION}" --no-git-tag-version --allow-same-version=false
+          node - <<'EOF'
+          const fs = require('fs');
+          const file = 'docker-compose.yml';
+          const content = fs.readFileSync(file, 'utf8');
+          const pattern = /(image:\s*guilhermearpassos\/sql-sight:)v[^\s]+/g;
+          if (!content.match(pattern)) {
+            console.error('Error: Could not find guilhermearpassos/sql-sight image tag in docker-compose.yml');
+            process.exit(1);
+          }
+          const updated = content.replace(pattern, `$1v${process.env.NEW_VERSION}`);
+          fs.writeFileSync(file, updated, 'utf8');
+          EOF
+
+      - name: Commit and tag
+        id: commit
+        env:
+          BRANCH: ${{ steps.version.outputs.branch }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add package.json package-lock.json docker-compose.yml
+          git diff --cached --stat
+          git commit -m "bump version to ${TAG}"
+          git tag "${TAG}"
+
+          git push --atomic origin "HEAD:${BRANCH}" "refs/tags/${TAG}"
+          echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Write job summary
+        env:
+          BRANCH: ${{ steps.version.outputs.branch }}
+          CURRENT_VERSION: ${{ steps.version.outputs.current_version }}
+          NEW_VERSION: ${{ steps.version.outputs.new_version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          SHA: ${{ steps.commit.outputs.sha }}
+          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
+        run: |
+          {
+            echo "### Version Bumped"
+            echo ""
+            echo "- **Branch:** \`${BRANCH}\`"
+            echo "- **Version:** \`${CURRENT_VERSION}\` → \`${NEW_VERSION}\`"
+            echo "- **Tag:** \`${TAG}\`"
+            echo "- **Commit:** \`${SHA}\`"
+            if [ "${HAS_RELEASE_TOKEN}" != "true" ]; then
+              echo ""
+              echo "> **Note:** \`RELEASE_TOKEN\` secret is not configured, so the tag was pushed using \`GITHUB_TOKEN\`. GitHub does not auto-trigger \`on: push\` workflows (\`Release\`, \`Publish Docker image\`) from \`GITHUB_TOKEN\` pushes. Configure a \`RELEASE_TOKEN\` PAT with \`contents: write\` to trigger them automatically."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
