@@ -75,7 +75,7 @@ func (p *PostgresRepo) EnsureSnapshot(ctx context.Context, header domain.Snapsho
 	qIns := `
 		INSERT INTO snapshot (f_id, snap_time, target_id)
 		VALUES ($1, $2, $3)
-		ON CONFLICT (f_id) DO NOTHING
+		
 	`
 	_, err = tx.ExecContext(ctx, qIns, header.SnapshotID, time.Unix(header.TimestampUnix, 0).In(time.UTC), tid)
 	if err != nil {
