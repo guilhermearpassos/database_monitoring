@@ -31,11 +31,36 @@ func NewGRPCUiRuntime(cfg config.GRPCUIConfig, grpcCfg config.GrpcConfig) (*GRPC
 
 var _ Runtime = (*GRPCUiRuntime)(nil)
 
+func grpcUIDialAddr(listenAddr string) string {
+	host, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return listenAddr
+	}
+	switch host {
+	case "0.0.0.0":
+		return net.JoinHostPort("127.0.0.1", port)
+	case "::":
+		return net.JoinHostPort("::1", port)
+	case "":
+		return net.JoinHostPort("localhost", port)
+	default:
+		return listenAddr
+	}
+}
+
 func (G *GRPCUiRuntime) Start(ctx context.Context) error {
 	if G == nil || !G.cfg.Enabled {
 		return nil
 	}
-	cc, err := telemetry.OpenInstrumentedClientConn(G.grpcCfg.Url, G.grpcCfg.GrpcMessageMaxSize, G.grpcCfg.TLS.Enabled)
+	// GRPCUiRuntime connects to the co-located gRPC server on its local listen address
+	// (often 0.0.0.0:<port>), whose TLS certificate is issued for an external/service DNS name
+	// rather than loopback or wildcard bind addresses.
+	cc, err := telemetry.OpenInstrumentedClientConnWithTLS(
+		grpcUIDialAddr(G.grpcCfg.Url),
+		G.grpcCfg.GrpcMessageMaxSize,
+		G.grpcCfg.TLS.Enabled,
+		true,
+	)
 	if err != nil {
 		return fmt.Errorf("dialing grpc for grpcui: %w", err)
 	}
