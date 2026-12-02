@@ -204,7 +204,7 @@ func (p *PostgresRepo) getOrCreateTargetID(ctx context.Context, tx *sqlx.Tx, hos
 	}
 	// create (safe under concurrent inserts when UNIQUE (host, type_id) exists)
 	//language=SQL
-	qIns := `insert into target (host, type_id, agent_version) values ($1, $2, $3) on conflict (host, type_id) do nothing`
+	qIns := `insert into target (host, type_id, agent_version) values ($1, $2, $3)`
 	if _, err = tx.ExecContext(ctx, qIns, host, 1, "-"); err != nil {
 		return 0, fmt.Errorf("insert target: %w", err)
 	}
@@ -284,7 +284,7 @@ func (p *PostgresRepo) SaveExecutionPlans(ctx context.Context, executionPlans []
 			args = append(args, encodedHandle, data.XmlData, targetID, planHash)
 			n += 4
 		}
-		currentQuery = currentQuery[:len(currentQuery)-1] + " ON CONFLICT (target_id, plan_handle) DO NOTHING"
+		currentQuery = currentQuery[:len(currentQuery)-1] + " "
 		_, err = tx.ExecContext(ctx, currentQuery, args...)
 		if err != nil {
 			return fmt.Errorf("exec query: %w", err)
