@@ -427,12 +427,76 @@ const PageFour = () => {
       .map((db) => ({ label: db, value: db }));
   }, [availableDatabases, selectedDatabases]);
 
-  const selectedDeadlock = useMemo(() => {
+  const listDeadlock = useMemo(() => {
     if (!selectedDeadlockId) {
       return null;
     }
     return deadlocks.find((d) => d.id === selectedDeadlockId) ?? null;
   }, [deadlocks, selectedDeadlockId]);
+
+  const directDeadlockKey = selectedDeadlockId && !listDeadlock ? selectedDeadlockId : '';
+  const [directDeadlockState, setDirectDeadlockState] = useState<{
+    key: string;
+    deadlock: DeadlockItem | null;
+    error: string | null;
+  }>({ key: '', deadlock: null, error: null });
+
+  useEffect(() => {
+    if (!directDeadlockKey) {
+      return;
+    }
+    let cancelled = false;
+    const params = new URLSearchParams({ id: directDeadlockKey });
+    let sub: { unsubscribe: () => void } | undefined;
+    try {
+      const response: Observable<FetchResponse<DeadlockItem>> = getBackendSrv().fetch({
+        url: `/api/plugins/guilhermearpassos-sqlsights-app/resources/deadlock?${params.toString()}`,
+      });
+      sub = response.subscribe({
+        next: (result) => {
+          if (!cancelled) {
+            setDirectDeadlockState({
+              key: directDeadlockKey,
+              deadlock: result.data || null,
+              error: null,
+            });
+          }
+        },
+        error: (err) => {
+          if (!cancelled) {
+            setDirectDeadlockState({
+              key: directDeadlockKey,
+              deadlock: null,
+              error: extractErrorMessage(err, 'Failed to load deadlock report'),
+            });
+          }
+        },
+      });
+    } catch (err) {
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setDirectDeadlockState({
+            key: directDeadlockKey,
+            deadlock: null,
+            error: extractErrorMessage(err, 'Failed to load deadlock report'),
+          });
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+      sub?.unsubscribe();
+    };
+  }, [directDeadlockKey]);
+
+  const selectedDeadlock =
+    listDeadlock ?? (directDeadlockState.key === selectedDeadlockId ? directDeadlockState.deadlock : null);
+  const directDeadlockLoading =
+    Boolean(selectedDeadlockId) && !selectedDeadlock && directDeadlockState.key !== selectedDeadlockId;
+  const directDeadlockError =
+    Boolean(selectedDeadlockId) && !selectedDeadlock && directDeadlockState.key === selectedDeadlockId
+      ? directDeadlockState.error
+      : null;
 
   const handleTimeRangeChange = useCallback(
     (next: TimeRange) => {
@@ -780,34 +844,42 @@ const PageFour = () => {
         </>
       )}
 
-      {selectedDeadlock && (
+      {selectedDeadlockId && (
         <Drawer
           title="Deadlock Report & Analysis"
           size="lg"
           onClose={() => updateParams((p) => p.delete('deadlockId'))}
         >
           <div className={styles.drawerContent}>
-            <DeadlockDrawer
-              deadlock={selectedDeadlock}
-              onOpenSnapshotsAround={handleOpenSnapshotsAround}
-              onOpenPlanAnalysis={(db, queryHash) =>
-                navigate(
-                  `${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams, {
-                    db: db || null,
-                    q: queryHash || null,
-                  })}`
-                )
-              }
-              onOpenQueryMetrics={(db, queryHash) =>
-                navigate(
-                  `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
-                    queryHash: queryHash || null,
-                    queryDb: queryHash ? db || null : null,
-                    db: queryHash ? null : db || null,
-                  })}`
-                )
-              }
-            />
+            {selectedDeadlock ? (
+              <DeadlockDrawer
+                deadlock={selectedDeadlock}
+                onOpenSnapshotsAround={handleOpenSnapshotsAround}
+                onOpenPlanAnalysis={(db, queryHash) =>
+                  navigate(
+                    `${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams, {
+                      db: db || null,
+                      q: queryHash || null,
+                    })}`
+                  )
+                }
+                onOpenQueryMetrics={(db, queryHash) =>
+                  navigate(
+                    `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+                      queryHash: queryHash || null,
+                      queryDb: queryHash ? db || null : null,
+                      db: queryHash ? null : db || null,
+                    })}`
+                  )
+                }
+              />
+            ) : directDeadlockLoading ? (
+              <LoadingPlaceholder text="Loading deadlock report..." />
+            ) : (
+              <Alert title="Deadlock Not Available" severity={directDeadlockError ? 'error' : 'info'}>
+                {directDeadlockError || 'No deadlock report was found for this ID.'}
+              </Alert>
+            )}
           </div>
         </Drawer>
       )}

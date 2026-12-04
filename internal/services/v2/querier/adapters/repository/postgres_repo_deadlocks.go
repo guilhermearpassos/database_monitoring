@@ -2,11 +2,15 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/guilhermearpassos/database-monitoring/internal/common/custom_errors"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/querier/domain"
 	"github.com/lib/pq"
@@ -128,4 +132,100 @@ func (p *PostgresRepo) ListDeadlocks(
 		return nil, fmt.Errorf("deadlocks rows.Err: %w", err)
 	}
 	return results, nil
+}
+
+func (p *PostgresRepo) GetDeadlock(ctx context.Context, id string) (*common_domain.DeadlockReport, error) {
+	ctx, span := p.tracer.Start(ctx, "GetDeadlock")
+	defer span.End()
+
+	parsedUUID, err := uuid.Parse(strings.TrimSpace(id))
+	if err != nil {
+		return nil, custom_errors.NotFoundErr{Message: fmt.Sprintf("deadlock %s not found", id)}
+	}
+
+	const query = `
+		SELECT
+			d.f_id::text,
+			t.host,
+			d.occurred_at,
+			d.xml_report,
+			d.xml_hash,
+			d.fingerprint,
+			d.pattern,
+			d.databases,
+			d.victim_spid,
+			d.max_wait_ms,
+			d.process_count,
+			d.resource_count,
+			d.query_hashes,
+			d.victim_query_hashes,
+			d.frame_query_hashes::text
+		FROM deadlocks d
+		INNER JOIN public.target t ON t.id = d.target_id
+		WHERE d.f_id = $1::uuid
+		LIMIT 1
+	`
+
+	var (
+		rowID         string
+		srvHost       string
+		occurredAt    time.Time
+		xmlReport     string
+		xmlHash       string
+		fingerprint   string
+		pattern       string
+		dbs           pq.StringArray
+		victimSPID    string
+		maxWaitMs     int64
+		processCount  int32
+		resourceCount int32
+		qHashes       pq.StringArray
+		vHashes       pq.StringArray
+		frameJSON     string
+	)
+	err = p.db.QueryRowContext(ctx, query, parsedUUID.String()).Scan(
+		&rowID,
+		&srvHost,
+		&occurredAt,
+		&xmlReport,
+		&xmlHash,
+		&fingerprint,
+		&pattern,
+		&dbs,
+		&victimSPID,
+		&maxWaitMs,
+		&processCount,
+		&resourceCount,
+		&qHashes,
+		&vHashes,
+		&frameJSON,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, custom_errors.NotFoundErr{Message: fmt.Sprintf("deadlock %s not found", id)}
+		}
+		return nil, fmt.Errorf("getting deadlock %s: %w", id, err)
+	}
+
+	var frameMap map[string]string
+	if frameJSON != "" && frameJSON != "{}" {
+		_ = json.Unmarshal([]byte(frameJSON), &frameMap)
+	}
+	return &common_domain.DeadlockReport{
+		ID:                rowID,
+		Server:            common_domain.ServerMeta{Host: srvHost, Type: "mssql"},
+		OccurredAt:        occurredAt.UTC(),
+		XMLReport:         xmlReport,
+		XMLHash:           xmlHash,
+		Fingerprint:       fingerprint,
+		Pattern:           pattern,
+		Databases:         []string(dbs),
+		VictimSPID:        victimSPID,
+		MaxWaitMs:         maxWaitMs,
+		ProcessCount:      processCount,
+		ResourceCount:     resourceCount,
+		QueryHashes:       []string(qHashes),
+		VictimQueryHashes: []string(vHashes),
+		FrameQueryHashes:  frameMap,
+	}, nil
 }

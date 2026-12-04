@@ -16,6 +16,8 @@ import (
 	dbmv1 "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/v1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -80,6 +82,19 @@ func (m *mockQuerierService) ListDeadlocks(_ context.Context, _ *querierv2.ListD
 			},
 		},
 	}, nil
+}
+
+func (m *mockQuerierService) GetDeadlock(ctx context.Context, req *querierv2.GetDeadlockRequest) (*querierv2.GetDeadlockResponse, error) {
+	listResp, err := m.ListDeadlocks(ctx, &querierv2.ListDeadlocksRequest{})
+	if err != nil {
+		return nil, err
+	}
+	for _, dl := range listResp.GetDeadlocks() {
+		if dl.GetId() == req.GetId() {
+			return &querierv2.GetDeadlockResponse{Deadlock: dl}, nil
+		}
+	}
+	return nil, status.Errorf(codes.NotFound, "deadlock %s not found", req.GetId())
 }
 
 func (m *mockQuerierService) ListPlansWithIssues(_ context.Context, _ *querierv2.ListPlansWithIssuesRequest) (*querierv2.ListPlansWithIssuesResponse, error) {
@@ -216,11 +231,16 @@ func (m *mockQuerierService) ListQueryMetrics(_ context.Context, _ *querierv2.Li
 }
 
 func (m *mockQuerierService) GetQueryMetricsTimeSeries(_ context.Context, req *querierv2.GetQueryMetricsTimeSeriesRequest) (*querierv2.GetQueryMetricsTimeSeriesResponse, error) {
+	if req.GetSqlHandle() == "missing-hash" {
+		return &querierv2.GetQueryMetricsTimeSeriesResponse{}, nil
+	}
 	t0 := time.Now().Add(-10 * time.Minute)
 	return &querierv2.GetQueryMetricsTimeSeriesResponse{
 		Metrics: []*dbmv1.QueryMetric{
 			{
 				QueryHash:   req.GetSqlHandle(),
+				Text:        "SELECT * FROM dbo.Orders WHERE Id = @p0",
+				Db:          &dbmv1.DBMetadata{DatabaseName: "orders_db"},
 				CollectedAt: timestamppb.New(t0),
 				Counters: map[string]int64{
 					"executionCount":    4,
@@ -520,5 +540,69 @@ func TestCallResourceAndHealth(t *testing.T) {
 		require.Equal(t, "64", parsed.Deadlocks[0].VictimSPID)
 		require.Len(t, parsed.Deadlocks[0].Processes, 2)
 		require.Len(t, parsed.Deadlocks[0].Resources, 2)
+	})
+
+	t.Run("deadlock endpoint fetches a single deadlock directly by id", func(t *testing.T) {
+		var r mockCallResourceResponseSender
+		err := app.CallResource(context.Background(), &backend.CallResourceRequest{
+			Method: http.MethodGet,
+			URL:    "deadlock?id=dl-1",
+			Path:   "deadlock",
+		}, &r)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, r.response.Status)
+
+		var item DeadlockItemDTO
+		require.NoError(t, json.Unmarshal(r.response.Body, &item))
+		require.Equal(t, "dl-1", item.ID)
+		require.Equal(t, "64", item.VictimSPID)
+		require.Equal(t, "reverse_order", item.Diagnosis.Pattern)
+		require.Len(t, item.Processes, 2)
+
+		var rMissing mockCallResourceResponseSender
+		err = app.CallResource(context.Background(), &backend.CallResourceRequest{
+			Method: http.MethodGet,
+			URL:    "deadlock?id=does-not-exist",
+			Path:   "deadlock",
+		}, &rMissing)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusNotFound, rMissing.response.Status)
+
+		var rBad mockCallResourceResponseSender
+		err = app.CallResource(context.Background(), &backend.CallResourceRequest{
+			Method: http.MethodGet,
+			URL:    "deadlock",
+			Path:   "deadlock",
+		}, &rBad)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusBadRequest, rBad.response.Status)
+	})
+
+	t.Run("queryMetric endpoint fetches a single query hash summary directly", func(t *testing.T) {
+		var r mockCallResourceResponseSender
+		err := app.CallResource(context.Background(), &backend.CallResourceRequest{
+			Method: http.MethodGet,
+			URL:    "queryMetric?server=localhost&queryHash=hash-spill",
+			Path:   "queryMetric",
+		}, &r)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, r.response.Status)
+
+		var item QueryMetricItemDTO
+		require.NoError(t, json.Unmarshal(r.response.Body, &item))
+		require.Equal(t, "hash-spill", item.QueryHash)
+		require.Equal(t, "orders_db", item.Database)
+		require.Equal(t, "SELECT * FROM dbo.Orders WHERE Id = @p0", item.Text)
+		require.Equal(t, int64(4), item.ExecutionCount)
+		require.Equal(t, 0.0, item.CpuSharePct)
+
+		var rMissing mockCallResourceResponseSender
+		err = app.CallResource(context.Background(), &backend.CallResourceRequest{
+			Method: http.MethodGet,
+			URL:    "queryMetric?server=localhost&queryHash=missing-hash",
+			Path:   "queryMetric",
+		}, &rMissing)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusNotFound, rMissing.response.Status)
 	})
 }

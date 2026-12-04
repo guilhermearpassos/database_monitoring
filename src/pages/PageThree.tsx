@@ -379,7 +379,7 @@ const PageThree = () => {
       .map((db) => ({ label: db, value: db }));
   }, [availableDatabases, selectedDatabases]);
 
-  const selectedMetric = useMemo(() => {
+  const listMetric = useMemo(() => {
     if (!selectedQueryHash) {
       return null;
     }
@@ -391,6 +391,65 @@ const PageThree = () => {
     }
     return metrics.find((m) => m.query_hash === selectedQueryHash) ?? null;
   }, [metrics, selectedQueryHash, selectedQueryDb]);
+
+  const directMetricKey =
+    selectedServer && selectedQueryHash && !listMetric
+      ? `${selectedServer}\0${selectedQueryHash}\0${startIso}\0${endIso}\0${refreshCounter}`
+      : '';
+  const [directMetricState, setDirectMetricState] = useState<{
+    key: string;
+    metric: QueryMetricItem | null;
+  }>({ key: '', metric: null });
+
+  useEffect(() => {
+    if (!directMetricKey) {
+      return;
+    }
+    let cancelled = false;
+    const params = new URLSearchParams({
+      server: selectedServer,
+      queryHash: selectedQueryHash,
+      start: startIso,
+      end: endIso,
+    });
+    let sub: { unsubscribe: () => void } | undefined;
+    try {
+      const response: Observable<FetchResponse<QueryMetricItem>> = getBackendSrv().fetch({
+        url: `/api/plugins/guilhermearpassos-sqlsights-app/resources/queryMetric?${params.toString()}`,
+      });
+      sub = response.subscribe({
+        next: (result) => {
+          if (!cancelled) {
+            setDirectMetricState({ key: directMetricKey, metric: result.data || null });
+          }
+        },
+        error: () => {
+          if (!cancelled) {
+            setDirectMetricState({ key: directMetricKey, metric: null });
+          }
+        },
+      });
+    } catch {
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setDirectMetricState({ key: directMetricKey, metric: null });
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+      sub?.unsubscribe();
+    };
+  }, [selectedServer, selectedQueryHash, startIso, endIso, directMetricKey]);
+
+  const directMetric =
+    directMetricKey && directMetricState.key === directMetricKey ? directMetricState.metric : null;
+  const selectedMetric = listMetric ?? directMetric;
+  const metricSummaryLoading =
+    Boolean(selectedServer && selectedQueryHash) &&
+    !selectedMetric &&
+    Boolean(directMetricKey) &&
+    directMetricState.key !== directMetricKey;
 
   const handleTimeRangeChange = useCallback(
     (next: TimeRange) => {
@@ -678,7 +737,7 @@ const PageThree = () => {
         </>
       )}
 
-      {selectedMetric && (
+      {selectedServer && selectedQueryHash && (
         <Drawer
           title="Query Metrics & Execution History"
           size="lg"
@@ -691,7 +750,10 @@ const PageThree = () => {
         >
           <div className={styles.drawerContent}>
             <QueryMetricDrawer
+              queryHash={selectedQueryHash}
+              database={selectedQueryDb}
               metric={selectedMetric}
+              metricLoading={metricSummaryLoading}
               server={selectedServer}
               timeRange={timeRange}
               onOpenPlanAnalysis={handleOpenPlanAnalysis}

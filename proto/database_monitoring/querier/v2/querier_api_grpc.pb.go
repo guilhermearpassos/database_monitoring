@@ -27,6 +27,7 @@ const (
 	QuerierAPI_GetQueryMetricsTimeSeries_FullMethodName = "/database_monitoring.v2.QuerierAPI/GetQueryMetricsTimeSeries"
 	QuerierAPI_ListPlansWithIssues_FullMethodName       = "/database_monitoring.v2.QuerierAPI/ListPlansWithIssues"
 	QuerierAPI_ListDeadlocks_FullMethodName             = "/database_monitoring.v2.QuerierAPI/ListDeadlocks"
+	QuerierAPI_GetDeadlock_FullMethodName               = "/database_monitoring.v2.QuerierAPI/GetDeadlock"
 	QuerierAPI_ListQueryPlans_FullMethodName            = "/database_monitoring.v2.QuerierAPI/ListQueryPlans"
 	QuerierAPI_GetParsedExecutionPlan_FullMethodName    = "/database_monitoring.v2.QuerierAPI/GetParsedExecutionPlan"
 	QuerierAPI_ListQuerySamplesByHash_FullMethodName    = "/database_monitoring.v2.QuerierAPI/ListQuerySamplesByHash"
@@ -44,6 +45,7 @@ type QuerierAPIClient interface {
 	GetQueryMetricsTimeSeries(ctx context.Context, in *GetQueryMetricsTimeSeriesRequest, opts ...grpc.CallOption) (*GetQueryMetricsTimeSeriesResponse, error)
 	ListPlansWithIssues(ctx context.Context, in *ListPlansWithIssuesRequest, opts ...grpc.CallOption) (*ListPlansWithIssuesResponse, error)
 	ListDeadlocks(ctx context.Context, in *ListDeadlocksRequest, opts ...grpc.CallOption) (*ListDeadlocksResponse, error)
+	GetDeadlock(ctx context.Context, in *GetDeadlockRequest, opts ...grpc.CallOption) (*GetDeadlockResponse, error)
 	ListQueryPlans(ctx context.Context, in *ListQueryPlansRequest, opts ...grpc.CallOption) (*ListQueryPlansResponse, error)
 	GetParsedExecutionPlan(ctx context.Context, in *GetParsedExecutionPlanRequest, opts ...grpc.CallOption) (*GetParsedExecutionPlanResponse, error)
 	ListQuerySamplesByHash(ctx context.Context, in *ListQuerySamplesByHashRequest, opts ...grpc.CallOption) (*ListQuerySamplesByHashResponse, error)
@@ -137,6 +139,16 @@ func (c *querierAPIClient) ListDeadlocks(ctx context.Context, in *ListDeadlocksR
 	return out, nil
 }
 
+func (c *querierAPIClient) GetDeadlock(ctx context.Context, in *GetDeadlockRequest, opts ...grpc.CallOption) (*GetDeadlockResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetDeadlockResponse)
+	err := c.cc.Invoke(ctx, QuerierAPI_GetDeadlock_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *querierAPIClient) ListQueryPlans(ctx context.Context, in *ListQueryPlansRequest, opts ...grpc.CallOption) (*ListQueryPlansResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListQueryPlansResponse)
@@ -179,6 +191,7 @@ type QuerierAPIServer interface {
 	GetQueryMetricsTimeSeries(context.Context, *GetQueryMetricsTimeSeriesRequest) (*GetQueryMetricsTimeSeriesResponse, error)
 	ListPlansWithIssues(context.Context, *ListPlansWithIssuesRequest) (*ListPlansWithIssuesResponse, error)
 	ListDeadlocks(context.Context, *ListDeadlocksRequest) (*ListDeadlocksResponse, error)
+	GetDeadlock(context.Context, *GetDeadlockRequest) (*GetDeadlockResponse, error)
 	ListQueryPlans(context.Context, *ListQueryPlansRequest) (*ListQueryPlansResponse, error)
 	GetParsedExecutionPlan(context.Context, *GetParsedExecutionPlanRequest) (*GetParsedExecutionPlanResponse, error)
 	ListQuerySamplesByHash(context.Context, *ListQuerySamplesByHashRequest) (*ListQuerySamplesByHashResponse, error)
@@ -215,6 +228,9 @@ func (UnimplementedQuerierAPIServer) ListPlansWithIssues(context.Context, *ListP
 }
 func (UnimplementedQuerierAPIServer) ListDeadlocks(context.Context, *ListDeadlocksRequest) (*ListDeadlocksResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListDeadlocks not implemented")
+}
+func (UnimplementedQuerierAPIServer) GetDeadlock(context.Context, *GetDeadlockRequest) (*GetDeadlockResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetDeadlock not implemented")
 }
 func (UnimplementedQuerierAPIServer) ListQueryPlans(context.Context, *ListQueryPlansRequest) (*ListQueryPlansResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListQueryPlans not implemented")
@@ -390,6 +406,24 @@ func _QuerierAPI_ListDeadlocks_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QuerierAPI_GetDeadlock_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetDeadlockRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QuerierAPIServer).GetDeadlock(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QuerierAPI_GetDeadlock_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QuerierAPIServer).GetDeadlock(ctx, req.(*GetDeadlockRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QuerierAPI_ListQueryPlans_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListQueryPlansRequest)
 	if err := dec(in); err != nil {
@@ -482,6 +516,10 @@ var QuerierAPI_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListDeadlocks",
 			Handler:    _QuerierAPI_ListDeadlocks_Handler,
+		},
+		{
+			MethodName: "GetDeadlock",
+			Handler:    _QuerierAPI_GetDeadlock_Handler,
 		},
 		{
 			MethodName: "ListQueryPlans",

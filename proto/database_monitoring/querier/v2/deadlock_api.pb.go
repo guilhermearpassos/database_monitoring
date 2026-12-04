@@ -143,6 +143,94 @@ func (x *ListDeadlocksResponse) GetDeadlocks() []*v1.DeadlockReport {
 	return nil
 }
 
+type GetDeadlockRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetDeadlockRequest) Reset() {
+	*x = GetDeadlockRequest{}
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDeadlockRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDeadlockRequest) ProtoMessage() {}
+
+func (x *GetDeadlockRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDeadlockRequest.ProtoReflect.Descriptor instead.
+func (*GetDeadlockRequest) Descriptor() ([]byte, []int) {
+	return file_database_monitoring_querier_v2_deadlock_api_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *GetDeadlockRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+type GetDeadlockResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Deadlock      *v1.DeadlockReport     `protobuf:"bytes,1,opt,name=deadlock,proto3" json:"deadlock,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetDeadlockResponse) Reset() {
+	*x = GetDeadlockResponse{}
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDeadlockResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDeadlockResponse) ProtoMessage() {}
+
+func (x *GetDeadlockResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDeadlockResponse.ProtoReflect.Descriptor instead.
+func (*GetDeadlockResponse) Descriptor() ([]byte, []int) {
+	return file_database_monitoring_querier_v2_deadlock_api_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *GetDeadlockResponse) GetDeadlock() *v1.DeadlockReport {
+	if x != nil {
+		return x.Deadlock
+	}
+	return nil
+}
+
 var File_database_monitoring_querier_v2_deadlock_api_proto protoreflect.FileDescriptor
 
 const file_database_monitoring_querier_v2_deadlock_api_proto_rawDesc = "" +
@@ -156,7 +244,11 @@ const file_database_monitoring_querier_v2_deadlock_api_proto_rawDesc = "" +
 	"\n" +
 	"query_hash\x18\x05 \x01(\tR\tqueryHash\"]\n" +
 	"\x15ListDeadlocksResponse\x12D\n" +
-	"\tdeadlocks\x18\x01 \x03(\v2&.database_monitoring.v1.DeadlockReportR\tdeadlocksBaZ_github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/querier/v2;querierv2b\x06proto3"
+	"\tdeadlocks\x18\x01 \x03(\v2&.database_monitoring.v1.DeadlockReportR\tdeadlocks\"$\n" +
+	"\x12GetDeadlockRequest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"Y\n" +
+	"\x13GetDeadlockResponse\x12B\n" +
+	"\bdeadlock\x18\x01 \x01(\v2&.database_monitoring.v1.DeadlockReportR\bdeadlockBaZ_github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/querier/v2;querierv2b\x06proto3"
 
 var (
 	file_database_monitoring_querier_v2_deadlock_api_proto_rawDescOnce sync.Once
@@ -170,22 +262,25 @@ func file_database_monitoring_querier_v2_deadlock_api_proto_rawDescGZIP() []byte
 	return file_database_monitoring_querier_v2_deadlock_api_proto_rawDescData
 }
 
-var file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_database_monitoring_querier_v2_deadlock_api_proto_goTypes = []any{
 	(*ListDeadlocksRequest)(nil),  // 0: database_monitoring.v2.ListDeadlocksRequest
 	(*ListDeadlocksResponse)(nil), // 1: database_monitoring.v2.ListDeadlocksResponse
-	(*timestamp.Timestamp)(nil),   // 2: google.protobuf.Timestamp
-	(*v1.DeadlockReport)(nil),     // 3: database_monitoring.v1.DeadlockReport
+	(*GetDeadlockRequest)(nil),    // 2: database_monitoring.v2.GetDeadlockRequest
+	(*GetDeadlockResponse)(nil),   // 3: database_monitoring.v2.GetDeadlockResponse
+	(*timestamp.Timestamp)(nil),   // 4: google.protobuf.Timestamp
+	(*v1.DeadlockReport)(nil),     // 5: database_monitoring.v1.DeadlockReport
 }
 var file_database_monitoring_querier_v2_deadlock_api_proto_depIdxs = []int32{
-	2, // 0: database_monitoring.v2.ListDeadlocksRequest.start:type_name -> google.protobuf.Timestamp
-	2, // 1: database_monitoring.v2.ListDeadlocksRequest.end:type_name -> google.protobuf.Timestamp
-	3, // 2: database_monitoring.v2.ListDeadlocksResponse.deadlocks:type_name -> database_monitoring.v1.DeadlockReport
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	4, // 0: database_monitoring.v2.ListDeadlocksRequest.start:type_name -> google.protobuf.Timestamp
+	4, // 1: database_monitoring.v2.ListDeadlocksRequest.end:type_name -> google.protobuf.Timestamp
+	5, // 2: database_monitoring.v2.ListDeadlocksResponse.deadlocks:type_name -> database_monitoring.v1.DeadlockReport
+	5, // 3: database_monitoring.v2.GetDeadlockResponse.deadlock:type_name -> database_monitoring.v1.DeadlockReport
+	4, // [4:4] is the sub-list for method output_type
+	4, // [4:4] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_database_monitoring_querier_v2_deadlock_api_proto_init() }
@@ -199,7 +294,7 @@ func file_database_monitoring_querier_v2_deadlock_api_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_database_monitoring_querier_v2_deadlock_api_proto_rawDesc), len(file_database_monitoring_querier_v2_deadlock_api_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

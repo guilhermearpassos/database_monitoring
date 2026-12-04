@@ -71,6 +71,7 @@ func (h GetQueryMetricsSliceHandler) HandleWithPlanSplit(ctx context.Context, st
 					QueryHash:         m.QueryHash,
 					QueryPlanHash:     m.QueryPlanHash,
 					PlanHandle:        m.PlanHandle,
+					Text:              m.Text,
 					Database:          m.Database,
 					LastExecutionTime: m.LastExecutionTime,
 					LastElapsedTime:   m.LastElapsedTime,
@@ -84,6 +85,12 @@ func (h GetQueryMetricsSliceHandler) HandleWithPlanSplit(ctx context.Context, st
 				if mm.LastExecutionTime.Before(m.LastExecutionTime) {
 					mm.LastExecutionTime = m.LastExecutionTime
 					mm.LastElapsedTime = m.LastElapsedTime
+				}
+				if mm.Database.DatabaseName == "" && m.Database.DatabaseName != "" {
+					mm.Database = m.Database
+				}
+				if mm.Text == "" && m.Text != "" {
+					mm.Text = m.Text
 				}
 			}
 		}

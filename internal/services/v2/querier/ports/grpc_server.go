@@ -257,6 +257,23 @@ func (s GRPCServer) ListDeadlocks(ctx context.Context, in *querierv2.ListDeadloc
 	return &querierv2.ListDeadlocksResponse{Deadlocks: protoItems}, nil
 }
 
+func (s GRPCServer) GetDeadlock(ctx context.Context, in *querierv2.GetDeadlockRequest) (*querierv2.GetDeadlockResponse, error) {
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(attribute.String("request.id", in.GetId()))
+	if strings.TrimSpace(in.GetId()) == "" {
+		return nil, status.Error(codes.InvalidArgument, "deadlock id is required")
+	}
+	report, err := s.app.Queries.GetDeadlock.Handle(ctx, in.GetId())
+	if err != nil {
+		var notFound custom_errors.NotFoundErr
+		if errors.As(err, &notFound) {
+			return nil, status.Error(codes.NotFound, notFound.Error())
+		}
+		return nil, fmt.Errorf("get deadlock: %w", err)
+	}
+	return &querierv2.GetDeadlockResponse{Deadlock: converters.DeadlockReportToProto(report)}, nil
+}
+
 func (s GRPCServer) ListQueryPlans(ctx context.Context, in *querierv2.ListQueryPlansRequest) (*querierv2.ListQueryPlansResponse, error) {
 	span := trace.SpanFromContext(ctx)
 	span.SetAttributes(

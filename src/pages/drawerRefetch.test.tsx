@@ -1,7 +1,7 @@
 import React from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { getBackendSrv } from '@grafana/runtime';
 import PageOne from './PageOne';
 import PageTwo from './PageTwo';
@@ -508,5 +508,154 @@ describe('Table auto-refetch regression on drawer close', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close Drawer' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(countFetches('/resources/deadlocks')).toBe(1);
+    expect(countFetches('/resources/deadlock?')).toBe(0);
+  });
+
+  test('Deadlocks deep link with deadlockId loads drawer directly while table request is still pending', async () => {
+    const pendingList = new Subject<any>();
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((req: { url: string }) => {
+      if (req.url.includes('/resources/deadlocks?')) {
+        return pendingList.asObservable();
+      }
+      if (req.url.includes('/resources/deadlock?')) {
+        return of({
+          data: {
+            id: 'dl-deep',
+            server: 'sql-prod',
+            timestamp: '2026-11-27T10:18:42Z',
+            xml_hash: 'hash-deep',
+            fingerprint: 'fp-deep',
+            pattern_occurrences: 1,
+            victim_spid: '86',
+            databases: ['retail_oms'],
+            max_wait_ms: 3127,
+            processes: [
+              {
+                id: 'p1',
+                is_victim: true,
+                spid: '86',
+                ecid: '0',
+                status: 'suspended',
+                wait_time_ms: 3127,
+                wait_resource: 'KEY: 13:1',
+                lock_mode: 'S',
+                log_used: 0,
+                priority: '0',
+                tran_count: '0',
+                transaction_name: 'SELECT',
+                isolation_level: 'read committed (2)',
+                client_app: 'horizon-retail-oms',
+                host_name: 'app-1',
+                login_name: 'sa',
+                current_db: '13',
+                current_db_name: 'retail_oms',
+                frames: [],
+                input_buf: 'SELECT * FROM retail.accounts;',
+                active_sql: 'SELECT * FROM retail.accounts;',
+              },
+            ],
+            resources: [],
+            diagnosis: {
+              pattern: 'reverse_order',
+              pattern_label: 'Reverse-Order Page Lock',
+              severity: 'error',
+              summary: 'Direct deadlock summary loaded without waiting for table.',
+              recommendations: [],
+              steps: [],
+            },
+            xml_report: '<deadlock/>',
+          },
+        });
+      }
+      return baseImpl(req);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/deadlocks?server=sql-prod&deadlockId=dl-deep']}>
+        <Routes>
+          <Route path="/deadlocks" element={<PageFour />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    // Drawer opens and renders full deadlock content even though /resources/deadlocks has never resolved!
+    await waitFor(() =>
+      expect(screen.getByText('Direct deadlock summary loaded without waiting for table.')).toBeInTheDocument()
+    );
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(countFetches('/resources/deadlock?id=dl-deep')).toBe(1);
+    expect(countFetches('/resources/deadlocks?')).toBe(1);
+  });
+
+  test('Query Metrics deep link with queryHash opens drawer and fetches drawer data while table request is still pending', async () => {
+    const pendingList = new Subject<any>();
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((req: { url: string }) => {
+      if (req.url.includes('/resources/queryMetrics?')) {
+        return pendingList.asObservable();
+      }
+      if (req.url.includes('/resources/queryMetric?')) {
+        return of({
+          data: {
+            query_hash: '0xmetric1',
+            database: 'OrdersDB',
+            text: 'SELECT TOP 100 * FROM dbo.Orders ORDER BY CreatedAt DESC',
+            execution_count: 120,
+            total_elapsed_ms: 4200,
+            avg_elapsed_ms: 35,
+            last_elapsed_ms: 40,
+            total_worker_ms: 2100,
+            avg_worker_ms: 17.5,
+            total_logical_reads: 50000,
+            avg_logical_reads: 416.7,
+            total_physical_reads: 10,
+            avg_physical_reads: 0.08,
+            total_logical_writes: 0,
+            avg_logical_writes: 0,
+            total_rows: 12000,
+            total_spills: 0,
+            avg_spills: 0,
+            total_grant_kb: 122880,
+            avg_grant_kb: 1024,
+            avg_used_grant_kb: 512,
+            avg_ideal_grant_kb: 512,
+            memory_grant_waste_pct: 50,
+            avg_rows: 100,
+            avg_dop: 1,
+            elapsed_share_pct: 0,
+            cpu_share_pct: 0,
+            reads_share_pct: 0,
+            last_execution_time: '2026-11-27T10:00:00Z',
+            issue_flags: [],
+          },
+        });
+      }
+      if (req.url.includes('/resources/queryPlans?')) {
+        return of({ data: { plans: [] } });
+      }
+      return baseImpl(req);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/query_metrics?server=sql-prod&queryHash=0xmetric1']}>
+        <Routes>
+          <Route path="/query_metrics" element={<PageThree />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    // Drawer opens and loads SQL & child panels while /resources/queryMetrics? is still pending!
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+    await waitFor(() => {
+      const dialogText = screen.getByRole('dialog').textContent || '';
+      expect(dialogText).toContain('OrdersDB');
+      expect(dialogText).toContain('dbo.Orders');
+      expect(dialogText).toContain('120');
+    });
+    expect(countFetches('/resources/queryMetric?')).toBe(1);
+    expect(countFetches('/resources/queryPlans?')).toBe(1);
+    expect(countFetches('/resources/queryMetricsSeries?')).toBe(1);
+    expect(countFetches('/resources/queryMetrics?')).toBe(1);
   });
 });

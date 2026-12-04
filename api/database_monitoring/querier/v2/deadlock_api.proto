@@ -16,3 +16,11 @@ message ListDeadlocksRequest {
 message ListDeadlocksResponse {
   repeated database_monitoring.v1.DeadlockReport deadlocks = 1;
 }
+
+message GetDeadlockRequest {
+  string id = 1;
+}
+
+message GetDeadlockResponse {
+  database_monitoring.v1.DeadlockReport deadlock = 1;
+}

@@ -74,11 +74,13 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/snapshotSummaries", a.handleSnapshotSummaries)
 	mux.HandleFunc("/snapshotSamples", a.handleSnapshotSamples)
 	mux.HandleFunc("/queryMetrics", a.handleQueryMetrics)
+	mux.HandleFunc("/queryMetric", a.handleGetQueryMetric)
 	mux.HandleFunc("/queryMetricsSeries", a.handleQueryMetricsSeries)
 	mux.HandleFunc("/queryPlans", a.handleQueryPlans)
 	mux.HandleFunc("/queryExecutionPlan", a.handleQueryExecutionPlan)
 	mux.HandleFunc("/querySamples", a.handleQuerySamples)
 	mux.HandleFunc("/deadlocks", a.handleDeadlocks)
+	mux.HandleFunc("/deadlock", a.handleGetDeadlock)
 }
 
 func (a *App) handleFetchQueryDetails(w http.ResponseWriter, r *http.Request) {
@@ -1930,6 +1932,55 @@ func (a *App) handleQueryMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (a *App) handleGetQueryMetric(w http.ResponseWriter, r *http.Request) {
+	server := strings.TrimSpace(r.URL.Query().Get("server"))
+	queryHash := strings.TrimSpace(r.URL.Query().Get("queryHash"))
+	if server == "" || queryHash == "" {
+		http.Error(w, "server and queryHash are required", http.StatusBadRequest)
+		return
+	}
+	start, err := time.Parse(time.RFC3339, r.URL.Query().Get("start"))
+	if err != nil {
+		start = time.Now().Add(-1 * time.Hour)
+	}
+	end, err := time.Parse(time.RFC3339, r.URL.Query().Get("end"))
+	if err != nil {
+		end = time.Now()
+	}
+
+	// Request a single aggregated bucket covering the full range for this single query_hash
+	// so the drawer loads immediately without scanning every query on the server.
+	window := end.Sub(start)
+	if window < time.Minute {
+		window = time.Minute
+	}
+	resp, err := a.client.GetQueryMetricsTimeSeries(r.Context(), &querierv2.GetQueryMetricsTimeSeriesRequest{
+		Start:       timestamppb.New(start),
+		End:         timestamppb.New(end),
+		Host:        server,
+		SqlHandle:   queryHash,
+		Interval:    (window + time.Second).String(),
+		SplitByPlan: false,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	items, _ := buildQueryMetricItems(resp.GetMetrics(), nil)
+	if len(items) == 0 {
+		http.Error(w, "query metric not found in selected time range", http.StatusNotFound)
+		return
+	}
+	// Share percentages require the full server workload denominator, so leave them 0 until
+	// the full list enriches them rather than reporting a misleading 100%.
+	item := items[0]
+	item.CpuSharePct = 0
+	item.ElapsedSharePct = 0
+	item.ReadsSharePct = 0
+	writeJSON(w, item)
+}
+
 func (a *App) handleQueryMetricsSeries(w http.ResponseWriter, r *http.Request) {
 	server := r.URL.Query().Get("server")
 	queryHash := r.URL.Query().Get("queryHash")
@@ -2394,4 +2445,38 @@ func (a *App) handleDeadlocks(w http.ResponseWriter, r *http.Request) {
 		Deadlocks:          items,
 		AvailableDatabases: availDBs,
 	})
+}
+
+func (a *App) handleGetDeadlock(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		http.Error(w, "id is required", http.StatusBadRequest)
+		return
+	}
+	resp, err := a.client.GetDeadlock(r.Context(), &querierv2.GetDeadlockRequest{Id: id})
+	if err != nil {
+		if st, ok := status.FromError(err); ok {
+			switch st.Code() {
+			case codes.NotFound:
+				http.Error(w, st.Message(), http.StatusNotFound)
+				return
+			case codes.InvalidArgument:
+				http.Error(w, st.Message(), http.StatusBadRequest)
+				return
+			}
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	dl := resp.GetDeadlock()
+	if dl == nil {
+		http.Error(w, "deadlock not found", http.StatusNotFound)
+		return
+	}
+	items, _ := buildDeadlockItems([]*dbmv1.DeadlockReport{dl}, dl.GetServer().GetHost(), nil)
+	if len(items) == 0 {
+		http.Error(w, "deadlock not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, items[0])
 }

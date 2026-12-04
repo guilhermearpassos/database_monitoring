@@ -19,6 +19,7 @@ type Queries struct {
 	GetQuerySampleDetails  query.GetQuerySampleDetailsHandler
 	ListPlansWithIssues    query.ListPlansWithIssuesHandler
 	ListDeadlocks          query.ListDeadlocksHandler
+	GetDeadlock            query.GetDeadlockHandler
 	ListQueryPlans         query.ListQueryPlansHandler
 	GetParsedExecutionPlan query.GetParsedExecutionPlanHandler
 	ListQuerySamplesByHash query.ListQuerySamplesByHashHandler
@@ -51,6 +52,7 @@ func NewApplication(repo domain.SampleRepository, queryRepo domain.QueryMetricsR
 			GetQuerySampleDetails:  query.NewGetQuerySampleDetailsHandler(repo),
 			ListPlansWithIssues:    query.NewListPlansWithIssuesHandler(repo),
 			ListDeadlocks:          query.NewListDeadlocksHandler(dlRepo),
+			GetDeadlock:            query.NewGetDeadlockHandler(dlRepo),
 			ListQueryPlans:         query.NewListQueryPlansHandler(profileRepo),
 			GetParsedExecutionPlan: query.NewGetParsedExecutionPlanHandler(repo),
 			ListQuerySamplesByHash: query.NewListQuerySamplesByHashHandler(profileRepo),
