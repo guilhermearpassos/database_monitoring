@@ -169,3 +169,55 @@ func TestExtractDeadlockElement_UnicodeAndMultipleBlocks(t *testing.T) {
 		t.Fatalf("unexpected ExtractDeadlockElement result: %s", extracted)
 	}
 }
+
+func TestParseXML_UnknownFrameSQLFallsBackToInputBuf(t *testing.T) {
+	xmlReport := `<deadlock>
+  <victim-list><victimProcess id="p1" /></victim-list>
+  <process-list>
+    <process id="p1" spid="86" waittime="3127" currentdbname="retail_oms">
+      <executionStack>
+        <frame procname="adhoc" line="2" stmtstart="2" stmtend="2294" sqlhandle="0x0200000075af">
+unknown    </frame>
+        <frame procname="unknown" line="1" sqlhandle="0x000000000000">
+UNKNOWN    </frame>
+      </executionStack>
+      <inputbuf>
+INSERT INTO retail.ledger_entries (account_code, amount) VALUES (@p1, @p2);   </inputbuf>
+    </process>
+    <process id="p2" spid="117" waittime="2771" currentdbname="retail_oms">
+      <executionStack>
+        <frame procname="adhoc" line="1" sqlhandle="0x02000000aaaa">
+unknown    </frame>
+        <frame procname="retail_oms.retail.usp_GetAccountActivity" line="14" sqlhandle="0x03000000bbbb">
+SELECT account_code FROM retail.accounts WHERE account_code = @AccountCode;   </frame>
+      </executionStack>
+      <inputbuf>EXEC retail.usp_GetAccountActivity @AccountCode = N'A1';</inputbuf>
+    </process>
+    <process id="p3" spid="124" waittime="100" currentdbname="retail_oms">
+      <executionStack>
+        <frame procname="unknown" line="1" sqlhandle="0x000000000000">unknown</frame>
+      </executionStack>
+      <inputbuf>   </inputbuf>
+    </process>
+  </process-list>
+  <resource-list />
+</deadlock>`
+
+	parsed, err := ParseXML(xmlReport)
+	require.NoError(t, err)
+	require.Len(t, parsed.Processes, 3)
+
+	// Process 1: all frames are "unknown" -> falls back to inputbuf.
+	require.Equal(t, "", parsed.Processes[0].Frames[0].SQL)
+	require.Equal(t, "", parsed.Processes[0].Frames[1].SQL)
+	require.Equal(t, "INSERT INTO retail.ledger_entries (account_code, amount) VALUES (@p1, @p2);", parsed.Processes[0].ActiveSQL)
+
+	// Process 2: top frame is "unknown", second frame has SQL -> uses second frame SQL.
+	require.Equal(t, "", parsed.Processes[1].Frames[0].SQL)
+	require.Equal(t, "SELECT account_code FROM retail.accounts WHERE account_code = @AccountCode;", parsed.Processes[1].Frames[1].SQL)
+	require.Equal(t, "SELECT account_code FROM retail.accounts WHERE account_code = @AccountCode;", parsed.Processes[1].ActiveSQL)
+
+	// Process 3: frame is "unknown" and inputbuf is blank -> empty active SQL.
+	require.Equal(t, "", parsed.Processes[2].Frames[0].SQL)
+	require.Equal(t, "", parsed.Processes[2].ActiveSQL)
+}

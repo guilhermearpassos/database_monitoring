@@ -363,20 +363,30 @@ func ParseXML(rawXML string) (*ParsedDeadlock, error) {
 			}
 			stmtStart, _ := strconv.Atoi(strings.TrimSpace(f.StmtStart))
 			stmtEnd, _ := strconv.Atoi(strings.TrimSpace(f.StmtEnd))
+			frameSQL := strings.TrimSpace(f.Text)
+			if isPlaceholderSQL(frameSQL) {
+				frameSQL = ""
+			}
 			frames = append(frames, ExecutionFrame{
 				ProcName:  procName,
 				Line:      strings.TrimSpace(f.Line),
 				StmtStart: stmtStart,
 				StmtEnd:   stmtEnd,
 				SQLHandle: strings.TrimSpace(f.SQLHandle),
-				SQL:       strings.TrimSpace(f.Text),
+				SQL:       frameSQL,
 			})
 		}
 
 		inputBuf := strings.TrimSpace(rp.InputBuf)
-		activeSQL := inputBuf
-		if len(frames) > 0 && frames[0].SQL != "" {
-			activeSQL = frames[0].SQL
+		activeSQL := ""
+		for _, f := range frames {
+			if f.SQL != "" {
+				activeSQL = f.SQL
+				break
+			}
+		}
+		if activeSQL == "" && !isPlaceholderSQL(inputBuf) {
+			activeSQL = inputBuf
 		}
 
 		curDBName := strings.TrimSpace(rp.CurrentDBName)
@@ -744,6 +754,11 @@ func sortedKeys(m map[string]struct{}) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func isPlaceholderSQL(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return trimmed == "" || strings.EqualFold(trimmed, "unknown")
 }
 
 func fallback(v, def string) string {

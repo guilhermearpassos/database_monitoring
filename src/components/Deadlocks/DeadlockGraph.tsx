@@ -290,7 +290,7 @@ export const DeadlockGraph: React.FC<{ deadlock: DeadlockItem }> = ({ deadlock }
                 fontSize={10.5}
                 fontFamily={theme.typography.fontFamilyMonospace}
               >
-                {truncate(p.active_sql, 38)}
+                {truncate(p.active_sql || p.input_buf, 38)}
               </text>
             </g>
           );
