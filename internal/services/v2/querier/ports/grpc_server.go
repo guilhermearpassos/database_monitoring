@@ -13,6 +13,7 @@ import (
 	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/ingester/ports/tasks/parsers"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/querier/app"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/querier/app/query"
+	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/querier/domain"
 	querierv2 "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/querier/v2"
 	dbmv1 "github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/v1"
 	"go.opentelemetry.io/otel"
@@ -241,20 +242,101 @@ func (s GRPCServer) ListDeadlocks(ctx context.Context, in *querierv2.ListDeadloc
 		attribute.String("request.end", in.GetEnd().AsTime().Format(time.RFC3339)),
 		attribute.String("request.host", in.GetHost()),
 		attribute.StringSlice("request.databases", in.GetDatabases()),
+		attribute.StringSlice("request.patterns", in.GetPatterns()),
 		attribute.String("request.query_hash", in.GetQueryHash()),
+		attribute.String("request.view_mode", in.GetViewMode()),
+		attribute.String("request.sort_field", in.GetSortField()),
+		attribute.String("request.sort_dir", in.GetSortDir()),
+		attribute.Int("request.page", int(in.GetPage())),
+		attribute.Int("request.page_size", int(in.GetPageSize())),
 	)
-	rows, err := s.app.Queries.ListDeadlocks.Handle(ctx, in.GetStart().AsTime(), in.GetEnd().AsTime(), in.GetHost(), in.GetDatabases(), in.GetQueryHash())
+	res, err := s.app.Queries.ListDeadlocks.Handle(ctx, domain.DeadlockListParams{
+		Start:     in.GetStart().AsTime(),
+		End:       in.GetEnd().AsTime(),
+		Host:      in.GetHost(),
+		Databases: in.GetDatabases(),
+		Patterns:  in.GetPatterns(),
+		QueryHash: in.GetQueryHash(),
+		Search:    in.GetSearch(),
+		ViewMode:  in.GetViewMode(),
+		SortField: in.GetSortField(),
+		SortDir:   in.GetSortDir(),
+		Page:      int(in.GetPage()),
+		PageSize:  int(in.GetPageSize()),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("list deadlocks: %w", err)
 	}
-	protoItems := make([]*dbmv1.DeadlockReport, 0, len(rows))
-	for _, d := range rows {
+	protoItems := make([]*dbmv1.DeadlockReport, 0, len(res.Deadlocks))
+	for _, d := range res.Deadlocks {
 		if pd := converters.DeadlockReportToProto(d); pd != nil {
 			protoItems = append(protoItems, pd)
 		}
 	}
-	span.SetAttributes(attribute.Int("response.count", len(protoItems)))
-	return &querierv2.ListDeadlocksResponse{Deadlocks: protoItems}, nil
+	span.SetAttributes(
+		attribute.Int("response.count", len(protoItems)),
+		attribute.Int64("response.total_count", res.TotalCount),
+	)
+	return &querierv2.ListDeadlocksResponse{
+		Deadlocks:  protoItems,
+		TotalCount: res.TotalCount,
+		Page:       int32(res.Page),
+		PageSize:   int32(res.PageSize),
+	}, nil
+}
+
+func (s GRPCServer) GetDeadlocksSummary(ctx context.Context, in *querierv2.GetDeadlocksSummaryRequest) (*querierv2.GetDeadlocksSummaryResponse, error) {
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(
+		attribute.String("request.start", in.GetStart().AsTime().Format(time.RFC3339)),
+		attribute.String("request.end", in.GetEnd().AsTime().Format(time.RFC3339)),
+		attribute.String("request.host", in.GetHost()),
+		attribute.StringSlice("request.databases", in.GetDatabases()),
+		attribute.StringSlice("request.patterns", in.GetPatterns()),
+		attribute.String("request.query_hash", in.GetQueryHash()),
+	)
+	summary, err := s.app.Queries.GetDeadlocksSummary.Handle(ctx, domain.DeadlockListParams{
+		Start:     in.GetStart().AsTime(),
+		End:       in.GetEnd().AsTime(),
+		Host:      in.GetHost(),
+		Databases: in.GetDatabases(),
+		Patterns:  in.GetPatterns(),
+		QueryHash: in.GetQueryHash(),
+		Search:    in.GetSearch(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("get deadlocks summary: %w", err)
+	}
+	timeline := make([]*querierv2.DeadlockTimelineBucket, 0, len(summary.Timeline))
+	for _, b := range summary.Timeline {
+		timeline = append(timeline, &querierv2.DeadlockTimelineBucket{
+			Timestamp: timestamppb.New(b.Timestamp),
+			Pattern:   b.Pattern,
+			Count:     b.Count,
+		})
+	}
+	topVictims := make([]*querierv2.DeadlockVictimQueryStat, 0, len(summary.TopVictimQueries))
+	for _, v := range summary.TopVictimQueries {
+		topVictims = append(topVictims, &querierv2.DeadlockVictimQueryStat{
+			QueryHash:   v.QueryHash,
+			Database:    v.Database,
+			VictimCount: v.VictimCount,
+			TotalCount:  v.TotalCount,
+		})
+	}
+	span.SetAttributes(
+		attribute.Int64("response.total_count", summary.TotalCount),
+		attribute.Int64("response.distinct_patterns", summary.DistinctPatterns),
+		attribute.Int("response.timeline_buckets", len(timeline)),
+	)
+	return &querierv2.GetDeadlocksSummaryResponse{
+		TotalCount:         summary.TotalCount,
+		DistinctPatterns:   summary.DistinctPatterns,
+		MaxWaitMs:          summary.MaxWaitMs,
+		AvailableDatabases: summary.AvailableDatabases,
+		Timeline:           timeline,
+		TopVictimQueries:   topVictims,
+	}, nil
 }
 
 func (s GRPCServer) GetDeadlock(ctx context.Context, in *querierv2.GetDeadlockRequest) (*querierv2.GetDeadlockResponse, error) {

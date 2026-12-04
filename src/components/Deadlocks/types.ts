@@ -90,7 +90,32 @@ export interface DeadlockItem {
 
 export interface DeadlocksResponse {
   deadlocks: DeadlockItem[];
+  total_count?: number;
+  page?: number;
+  page_size?: number;
   available_databases: string[];
+}
+
+export interface DeadlockTimelineBucket {
+  timestamp: string;
+  pattern: string;
+  count: number;
+}
+
+export interface DeadlockVictimQueryStat {
+  query_hash: string;
+  database: string;
+  victim_count: number;
+  total_count: number;
+}
+
+export interface DeadlocksSummaryResponse {
+  total_count: number;
+  distinct_patterns: number;
+  max_wait_ms: number;
+  available_databases: string[];
+  timeline: DeadlockTimelineBucket[];
+  top_victim_queries: DeadlockVictimQueryStat[];
 }
 
 export type DeadlocksViewMode = 'events' | 'patterns';

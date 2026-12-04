@@ -2,7 +2,6 @@ package query
 
 import (
 	"context"
-	"time"
 
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain"
 	"github.com/guilhermearpassos/database-monitoring/internal/services/v2/querier/domain"
@@ -18,14 +17,14 @@ func NewListDeadlocksHandler(repo domain.DeadlockRepository) ListDeadlocksHandle
 
 func (h ListDeadlocksHandler) Handle(
 	ctx context.Context,
-	start time.Time,
-	end time.Time,
-	host string,
-	databases []string,
-	queryHash string,
-) ([]*common_domain.DeadlockReport, error) {
+	params domain.DeadlockListParams,
+) (domain.DeadlockListResult, error) {
 	if h.repo == nil {
-		return []*common_domain.DeadlockReport{}, nil
+		return domain.DeadlockListResult{
+			Deadlocks: []*common_domain.DeadlockReport{},
+			Page:      1,
+			PageSize:  25,
+		}, nil
 	}
-	return h.repo.ListDeadlocks(ctx, start, end, host, databases, queryHash)
+	return h.repo.ListDeadlocks(ctx, params)
 }

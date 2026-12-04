@@ -22,6 +22,7 @@ import {
   DeadlockItem,
   DeadlocksResponse,
   DeadlocksSortField,
+  DeadlocksSummaryResponse,
   DeadlocksViewMode,
   SortDirection,
 } from '../components/Deadlocks/types';
@@ -153,6 +154,9 @@ const PageFour = () => {
   const defaultSortField: DeadlocksSortField = viewMode === 'patterns' ? 'occurrences' : 'timestamp';
   const sortField = (searchParams.get('sort') as DeadlocksSortField) || defaultSortField;
   const sortDir: SortDirection = searchParams.get('dir') === 'asc' ? 'asc' : 'desc';
+  const page = Math.max(1, Number(searchParams.get('page') || '1') || 1);
+  const rawPageSize = Number(searchParams.get('pageSize') || '25') || 25;
+  const pageSize = rawPageSize === 50 || rawPageSize === 100 ? rawPageSize : 25;
   const selectedDeadlockId = searchParams.get('deadlockId') || '';
 
   const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
@@ -160,8 +164,11 @@ const PageFour = () => {
   const startIso = timeRange.from.toISOString();
   const endIso = timeRange.to.toISOString();
   const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
+  const summaryRequestKey = selectedServer
+    ? `${selectedServer}\0${startIso}\0${endIso}\0${dbParam}\0${patternsParam}\0${queryHashFilter}\0${searchQuery}\0${refreshCounter}`
+    : '';
   const deadlocksRequestKey = selectedServer
-    ? `${selectedServer}\0${startIso}\0${endIso}\0${dbParam}\0${queryHashFilter}\0${refreshCounter}`
+    ? `${summaryRequestKey}\0${viewMode}\0${sortField}\0${sortDir}\0${page}\0${pageSize}`
     : '';
 
   const [serversState, setServersState] = useState<{
@@ -169,23 +176,34 @@ const PageFour = () => {
     servers: Array<ComboboxOption<string>>;
     error: string | null;
   }>({ key: '', servers: [], error: null });
+  const [summaryState, setSummaryState] = useState<{
+    key: string;
+    summary: DeadlocksSummaryResponse | null;
+    error: string | null;
+  }>({ key: '', summary: null, error: null });
   const [deadlocksState, setDeadlocksState] = useState<{
     key: string;
     deadlocks: DeadlockItem[];
+    totalCount: number;
     availableDatabases: string[];
     error: string | null;
-  }>({ key: '', deadlocks: [], availableDatabases: [], error: null });
+  }>({ key: '', deadlocks: [], totalCount: 0, availableDatabases: [], error: null });
 
   const servers = serversState.servers;
   const serversError = serversState.key === serversRequestKey ? serversState.error : null;
+  const summary = summaryRequestKey && summaryState.key === summaryRequestKey ? summaryState.summary : null;
+  const summaryLoading = Boolean(summaryRequestKey) && summaryState.key !== summaryRequestKey;
   const deadlocks = useMemo(
-    () => (deadlocksRequestKey && deadlocksState.key === deadlocksRequestKey ? deadlocksState.deadlocks : []),
+    () => (deadlocksRequestKey ? deadlocksState.deadlocks : []),
     [deadlocksRequestKey, deadlocksState]
   );
-  const availableDatabases = useMemo(
-    () => (deadlocksRequestKey && deadlocksState.key === deadlocksRequestKey ? deadlocksState.availableDatabases : []),
-    [deadlocksRequestKey, deadlocksState]
-  );
+  const totalCount = deadlocksRequestKey ? deadlocksState.totalCount : 0;
+  const availableDatabases = useMemo(() => {
+    if (summary?.available_databases && summary.available_databases.length > 0) {
+      return summary.available_databases;
+    }
+    return deadlocksRequestKey ? deadlocksState.availableDatabases : [];
+  }, [summary, deadlocksRequestKey, deadlocksState]);
   const loading = Boolean(deadlocksRequestKey) && deadlocksState.key !== deadlocksRequestKey;
   const error = deadlocksRequestKey && deadlocksState.key === deadlocksRequestKey ? deadlocksState.error : null;
 
@@ -261,8 +279,9 @@ const PageFour = () => {
     }
   }, [selectedServer, servers, updateParams]);
 
+  // Lightweight summary + timeline aggregation across the entire filtered window (no XML reads)
   useEffect(() => {
-    if (!deadlocksRequestKey) {
+    if (!summaryRequestKey) {
       return;
     }
     let cancelled = false;
@@ -274,8 +293,84 @@ const PageFour = () => {
     if (selectedDatabases.length > 0) {
       params.set('databases', selectedDatabases.join(','));
     }
+    if (selectedPatterns.length > 0) {
+      params.set('patterns', selectedPatterns.join(','));
+    }
     if (queryHashFilter) {
       params.set('queryHash', queryHashFilter);
+    }
+    if (searchQuery.trim()) {
+      params.set('q', searchQuery.trim());
+    }
+    let sub: { unsubscribe: () => void } | undefined;
+    try {
+      const response: Observable<FetchResponse<DeadlocksSummaryResponse>> = getBackendSrv().fetch({
+        url: `/api/plugins/guilhermearpassos-sqlsights-app/resources/deadlocksSummary?${params.toString()}`,
+      });
+      sub = response.subscribe({
+        next: (result) => {
+          if (!cancelled) {
+            setSummaryState({
+              key: summaryRequestKey,
+              summary: result.data || null,
+              error: null,
+            });
+          }
+        },
+        error: (err) => {
+          if (!cancelled) {
+            setSummaryState({
+              key: summaryRequestKey,
+              summary: null,
+              error: extractErrorMessage(err, 'Failed to load deadlock summary'),
+            });
+          }
+        },
+      });
+    } catch (err) {
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setSummaryState({
+            key: summaryRequestKey,
+            summary: null,
+            error: extractErrorMessage(err, 'Failed to load deadlock summary'),
+          });
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+      sub?.unsubscribe();
+    };
+  }, [selectedServer, startIso, endIso, selectedDatabases, selectedPatterns, queryHashFilter, searchQuery, summaryRequestKey]);
+
+  // Paginated deadlocks page (fetches and parses XML only for the current page)
+  useEffect(() => {
+    if (!deadlocksRequestKey) {
+      return;
+    }
+    let cancelled = false;
+    const params = new URLSearchParams({
+      server: selectedServer,
+      start: startIso,
+      end: endIso,
+      view: viewMode,
+      sort: sortField,
+      dir: sortDir,
+      page: String(page),
+      pageSize: String(pageSize),
+    });
+    if (selectedDatabases.length > 0) {
+      params.set('databases', selectedDatabases.join(','));
+    }
+    if (selectedPatterns.length > 0) {
+      params.set('patterns', selectedPatterns.join(','));
+    }
+    if (queryHashFilter) {
+      params.set('queryHash', queryHashFilter);
+    }
+    if (searchQuery.trim()) {
+      params.set('q', searchQuery.trim());
     }
     let sub: { unsubscribe: () => void } | undefined;
     try {
@@ -285,9 +380,11 @@ const PageFour = () => {
       sub = response.subscribe({
         next: (result) => {
           if (!cancelled) {
+            const items = result.data?.deadlocks || [];
             setDeadlocksState({
               key: deadlocksRequestKey,
-              deadlocks: result.data?.deadlocks || [],
+              deadlocks: items,
+              totalCount: result.data?.total_count ?? items.length,
               availableDatabases: result.data?.available_databases || [],
               error: null,
             });
@@ -299,6 +396,7 @@ const PageFour = () => {
               ...prev,
               key: deadlocksRequestKey,
               deadlocks: [],
+              totalCount: 0,
               error: extractErrorMessage(err, 'Failed to load deadlocks'),
             }));
           }
@@ -311,6 +409,7 @@ const PageFour = () => {
             ...prev,
             key: deadlocksRequestKey,
             deadlocks: [],
+            totalCount: 0,
             error: extractErrorMessage(err, 'Failed to load deadlocks'),
           }));
         }
@@ -320,42 +419,34 @@ const PageFour = () => {
       cancelled = true;
       sub?.unsubscribe();
     };
-  }, [selectedServer, startIso, endIso, selectedDatabases, queryHashFilter, deadlocksRequestKey]);
-
-  const filteredDeadlocks = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return deadlocks.filter((d) => {
-      if (selectedPatterns.length > 0 && !selectedPatterns.includes(d.diagnosis?.pattern || '')) {
-        return false;
-      }
-      if (q) {
-        const hay = [
-          d.diagnosis?.pattern_label || '',
-          (d.databases ?? []).join(' '),
-          (d.query_hashes ?? []).join(' '),
-          ...(d.processes ?? []).map(
-            (p) => `${p.spid} ${p.client_app} ${p.login_name} ${p.host_name} ${p.query_hash || ''} ${p.active_sql} ${p.input_buf}`
-          ),
-          ...(d.resources ?? []).map((r) => `${r.object_name} ${r.index_name} ${r.type}`),
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) {
-          return false;
-        }
-      }
-      return true;
-    });
-  }, [deadlocks, selectedPatterns, searchQuery]);
+  }, [
+    selectedServer,
+    startIso,
+    endIso,
+    selectedDatabases,
+    selectedPatterns,
+    queryHashFilter,
+    searchQuery,
+    viewMode,
+    sortField,
+    sortDir,
+    page,
+    pageSize,
+    deadlocksRequestKey,
+  ]);
 
   const kpis = useMemo(() => {
-    const uniquePatterns = new Set(filteredDeadlocks.map((d) => d.fingerprint || d.id)).size;
     const objCounts: Record<string, number> = {};
-    const queryStats: Record<string, { hash: string; victimCount: number; totalCount: number; db: string; sql: string }> = {};
-    let maxWaitMs = 0;
-    for (const d of filteredDeadlocks) {
-      if (d.max_wait_ms > maxWaitMs) {
-        maxWaitMs = d.max_wait_ms;
+    const sqlByHash: Record<string, { db: string; sql: string }> = {};
+    const fallbackQueryStats: Record<
+      string,
+      { hash: string; victimCount: number; totalCount: number; db: string; sql: string }
+    > = {};
+    let pageMaxWaitMs = 0;
+
+    for (const d of deadlocks) {
+      if (d.max_wait_ms > pageMaxWaitMs) {
+        pageMaxWaitMs = d.max_wait_ms;
       }
       const seenLabels = new Set<string>();
       for (const r of d.resources ?? []) {
@@ -370,7 +461,6 @@ const PageFour = () => {
 
       const victimSet = new Set<string>(d.victim_query_hashes ?? []);
       const allSet = new Set<string>(d.query_hashes ?? []);
-      const procMeta: Record<string, { db: string; sql: string }> = {};
       for (const p of d.processes ?? []) {
         if (!p.query_hash) {
           continue;
@@ -379,46 +469,59 @@ const PageFour = () => {
         if (p.is_victim) {
           victimSet.add(p.query_hash);
         }
-        if (!procMeta[p.query_hash]) {
-          procMeta[p.query_hash] = {
+        if (!sqlByHash[p.query_hash]) {
+          sqlByHash[p.query_hash] = {
             db: p.current_db_name || d.databases?.[0] || '',
             sql: (p.active_sql || p.input_buf || '').replace(/\s+/g, ' ').trim(),
           };
         }
       }
       for (const qh of allSet) {
-        if (!queryStats[qh]) {
-          queryStats[qh] = {
+        if (!fallbackQueryStats[qh]) {
+          fallbackQueryStats[qh] = {
             hash: qh,
             victimCount: 0,
             totalCount: 0,
-            db: procMeta[qh]?.db || d.databases?.[0] || '',
-            sql: procMeta[qh]?.sql || '',
+            db: sqlByHash[qh]?.db || d.databases?.[0] || '',
+            sql: sqlByHash[qh]?.sql || '',
           };
         }
-        queryStats[qh].totalCount += 1;
+        fallbackQueryStats[qh].totalCount += 1;
         if (victimSet.has(qh)) {
-          queryStats[qh].victimCount += 1;
+          fallbackQueryStats[qh].victimCount += 1;
         }
-        if (!queryStats[qh].sql && procMeta[qh]?.sql) {
-          queryStats[qh].sql = procMeta[qh].sql;
+        if (!fallbackQueryStats[qh].sql && sqlByHash[qh]?.sql) {
+          fallbackQueryStats[qh].sql = sqlByHash[qh].sql;
         }
       }
     }
+
     const topObj = Object.entries(objCounts).sort((a, b) => b[1] - a[1])[0];
-    const topVictimQueries = Object.values(queryStats)
-      .filter((s) => s.victimCount > 0)
-      .sort((a, b) => b.victimCount - a.victimCount || b.totalCount - a.totalCount)
-      .slice(0, 5);
+    const topVictimQueries =
+      summary && (summary.top_victim_queries ?? []).length > 0
+        ? summary.top_victim_queries.map((v) => ({
+            hash: v.query_hash,
+            victimCount: v.victim_count,
+            totalCount: v.total_count,
+            db: v.database || sqlByHash[v.query_hash]?.db || '',
+            sql: sqlByHash[v.query_hash]?.sql || '',
+          }))
+        : Object.values(fallbackQueryStats)
+            .filter((s) => s.victimCount > 0)
+            .sort((a, b) => b.victimCount - a.victimCount || b.totalCount - a.totalCount)
+            .slice(0, 5);
+
+    const uniquePatternsFallback = new Set(deadlocks.map((d) => d.fingerprint || d.id)).size;
+
     return {
-      total: filteredDeadlocks.length,
-      uniquePatterns,
+      total: summary ? summary.total_count : totalCount,
+      uniquePatterns: summary ? summary.distinct_patterns : uniquePatternsFallback,
       topObject: topObj ? topObj[0] : '-',
       topObjectCount: topObj ? topObj[1] : 0,
-      maxWaitMs,
+      maxWaitMs: summary ? summary.max_wait_ms : pageMaxWaitMs,
       topVictimQueries,
     };
-  }, [filteredDeadlocks]);
+  }, [deadlocks, summary, totalCount]);
 
   const dbOptions = useMemo<Array<ComboboxOption<string>>>(() => {
     const merged = new Set([...availableDatabases, ...selectedDatabases]);
@@ -501,7 +604,10 @@ const PageFour = () => {
   const handleTimeRangeChange = useCallback(
     (next: TimeRange) => {
       setTimeRange(next);
-      updateParams((p) => applyTimeRangeToSearchParams(p, next));
+      updateParams((p) => {
+        applyTimeRangeToSearchParams(p, next);
+        p.delete('page');
+      });
     },
     [updateParams]
   );
@@ -514,6 +620,7 @@ const PageFour = () => {
         p.set('sort', field);
         p.set('dir', 'desc');
       }
+      p.delete('page');
     });
   };
 
@@ -521,6 +628,18 @@ const PageFour = () => {
     updateParams((p) => {
       setOptionalParam(p, 'view', mode === 'events' ? null : mode);
       p.delete('sort');
+      p.delete('page');
+    });
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    updateParams((p) => setOptionalParam(p, 'page', nextPage <= 1 ? null : String(nextPage)));
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    updateParams((p) => {
+      setOptionalParam(p, 'pageSize', nextSize === 25 ? null : String(nextSize));
+      p.delete('page');
     });
   };
 
@@ -610,6 +729,7 @@ const PageFour = () => {
                   setOptionalParam(p, 'server', opt?.value);
                   p.delete('db');
                   p.delete('deadlockId');
+                  p.delete('page');
                 })
               }
               placeholder="Select a server..."
@@ -623,7 +743,12 @@ const PageFour = () => {
               width={30}
               options={dbOptions}
               value={selectedDatabases}
-              onChange={(opts) => updateParams((p) => setCSVParam(p, 'db', opts.map((o) => o.value)))}
+              onChange={(opts) =>
+                updateParams((p) => {
+                  setCSVParam(p, 'db', opts.map((o) => o.value));
+                  p.delete('page');
+                })
+              }
               placeholder={selectedServer ? 'All databases' : 'Select server first'}
               disabled={!selectedServer}
             />
@@ -635,7 +760,12 @@ const PageFour = () => {
               width={32}
               options={PATTERN_OPTIONS}
               value={selectedPatterns}
-              onChange={(opts) => updateParams((p) => setCSVParam(p, 'patterns', opts.map((o) => o.value)))}
+              onChange={(opts) =>
+                updateParams((p) => {
+                  setCSVParam(p, 'patterns', opts.map((o) => o.value));
+                  p.delete('page');
+                })
+              }
               placeholder="All patterns"
             />
           </div>
@@ -645,7 +775,12 @@ const PageFour = () => {
             <Input
               prefix={<Search size={14} />}
               value={searchQuery}
-              onChange={(e) => updateParams((p) => setOptionalParam(p, 'q', e.currentTarget.value))}
+              onChange={(e) =>
+                updateParams((p) => {
+                  setOptionalParam(p, 'q', e.currentTarget.value);
+                  p.delete('page');
+                })
+              }
               placeholder="Filter by SQL, table, index, login, SPID..."
             />
           </div>
@@ -655,7 +790,12 @@ const PageFour = () => {
               size="sm"
               variant="secondary"
               fill="outline"
-              onClick={() => updateParams((p) => p.delete('queryHash'))}
+              onClick={() =>
+                updateParams((p) => {
+                  p.delete('queryHash');
+                  p.delete('page');
+                })
+              }
             >
               <span>Query Hash: {queryHashFilter}</span>
               <X size={12} style={{ marginLeft: 5 }} />
@@ -673,6 +813,7 @@ const PageFour = () => {
                   p.delete('patterns');
                   p.delete('q');
                   p.delete('queryHash');
+                  p.delete('page');
                 })
               }
             >
@@ -685,8 +826,6 @@ const PageFour = () => {
 
       {!selectedServer ? (
         <div className={styles.emptyPrompt}>Select a SQL Server instance above to explore captured deadlocks.</div>
-      ) : loading && deadlocks.length === 0 ? (
-        <LoadingPlaceholder text="Loading deadlock reports..." />
       ) : (
         <>
           <div className={styles.kpiGrid}>
@@ -708,7 +847,7 @@ const PageFour = () => {
                 {kpis.topObject}
               </div>
               <div className={styles.kpiSub}>
-                {kpis.topObjectCount > 0 ? `Involved in ${kpis.topObjectCount} deadlock(s)` : 'No contention'}
+                {kpis.topObjectCount > 0 ? `Involved in ${kpis.topObjectCount} deadlock(s) on page` : 'No contention'}
               </div>
             </div>
             <div className={styles.kpiCard}>
@@ -720,9 +859,10 @@ const PageFour = () => {
 
           <div className={styles.section}>
             <DeadlocksTimeline
-              deadlocks={filteredDeadlocks}
+              buckets={summary ? summary.timeline : undefined}
+              deadlocks={summary ? undefined : deadlocks}
               timeRange={timeRange}
-              loading={loading}
+              loading={summaryLoading && !summary}
               onTimeRangeChange={handleTimeRangeChange}
             />
           </div>
@@ -800,7 +940,12 @@ const PageFour = () => {
                               size="sm"
                               variant="secondary"
                               fill="text"
-                              onClick={() => updateParams((p) => setOptionalParam(p, 'queryHash', v.hash))}
+                              onClick={() =>
+                                updateParams((p) => {
+                                  setOptionalParam(p, 'queryHash', v.hash);
+                                  p.delete('page');
+                                })
+                              }
                             >
                               Filter
                             </Button>
@@ -828,12 +973,18 @@ const PageFour = () => {
           )}
 
           <DeadlocksTable
-            deadlocks={filteredDeadlocks}
+            deadlocks={deadlocks}
+            totalCount={totalCount}
+            page={page}
+            pageSize={pageSize}
+            loading={loading}
             viewMode={viewMode}
             onViewModeChange={handleViewModeChange}
             sortField={sortField}
             sortDir={sortDir}
             onSortChange={handleSortChange}
+            onPageChange={handlePageChange}
+            onPageSizeChange={handlePageSizeChange}
             onSelectDeadlock={(item) => updateParams((p) => p.set('deadlockId', item.id))}
           />
         </>

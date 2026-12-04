@@ -23,24 +23,25 @@ const (
 )
 
 type DeadlockReport struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Id                string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Server            *ServerMetadata        `protobuf:"bytes,2,opt,name=server,proto3" json:"server,omitempty"`
-	OccurredAt        *timestamp.Timestamp   `protobuf:"bytes,3,opt,name=occurred_at,json=occurredAt,proto3" json:"occurred_at,omitempty"`
-	XmlReport         string                 `protobuf:"bytes,4,opt,name=xml_report,json=xmlReport,proto3" json:"xml_report,omitempty"`
-	XmlHash           string                 `protobuf:"bytes,5,opt,name=xml_hash,json=xmlHash,proto3" json:"xml_hash,omitempty"`
-	Fingerprint       string                 `protobuf:"bytes,6,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
-	Pattern           string                 `protobuf:"bytes,7,opt,name=pattern,proto3" json:"pattern,omitempty"`
-	Databases         []string               `protobuf:"bytes,8,rep,name=databases,proto3" json:"databases,omitempty"`
-	VictimSpid        string                 `protobuf:"bytes,9,opt,name=victim_spid,json=victimSpid,proto3" json:"victim_spid,omitempty"`
-	MaxWaitMs         int64                  `protobuf:"varint,10,opt,name=max_wait_ms,json=maxWaitMs,proto3" json:"max_wait_ms,omitempty"`
-	ProcessCount      int32                  `protobuf:"varint,11,opt,name=process_count,json=processCount,proto3" json:"process_count,omitempty"`
-	ResourceCount     int32                  `protobuf:"varint,12,opt,name=resource_count,json=resourceCount,proto3" json:"resource_count,omitempty"`
-	QueryHashes       []string               `protobuf:"bytes,13,rep,name=query_hashes,json=queryHashes,proto3" json:"query_hashes,omitempty"`
-	FrameQueryHashes  map[string]string      `protobuf:"bytes,14,rep,name=frame_query_hashes,json=frameQueryHashes,proto3" json:"frame_query_hashes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	VictimQueryHashes []string               `protobuf:"bytes,15,rep,name=victim_query_hashes,json=victimQueryHashes,proto3" json:"victim_query_hashes,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Id                 string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Server             *ServerMetadata        `protobuf:"bytes,2,opt,name=server,proto3" json:"server,omitempty"`
+	OccurredAt         *timestamp.Timestamp   `protobuf:"bytes,3,opt,name=occurred_at,json=occurredAt,proto3" json:"occurred_at,omitempty"`
+	XmlReport          string                 `protobuf:"bytes,4,opt,name=xml_report,json=xmlReport,proto3" json:"xml_report,omitempty"`
+	XmlHash            string                 `protobuf:"bytes,5,opt,name=xml_hash,json=xmlHash,proto3" json:"xml_hash,omitempty"`
+	Fingerprint        string                 `protobuf:"bytes,6,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	Pattern            string                 `protobuf:"bytes,7,opt,name=pattern,proto3" json:"pattern,omitempty"`
+	Databases          []string               `protobuf:"bytes,8,rep,name=databases,proto3" json:"databases,omitempty"`
+	VictimSpid         string                 `protobuf:"bytes,9,opt,name=victim_spid,json=victimSpid,proto3" json:"victim_spid,omitempty"`
+	MaxWaitMs          int64                  `protobuf:"varint,10,opt,name=max_wait_ms,json=maxWaitMs,proto3" json:"max_wait_ms,omitempty"`
+	ProcessCount       int32                  `protobuf:"varint,11,opt,name=process_count,json=processCount,proto3" json:"process_count,omitempty"`
+	ResourceCount      int32                  `protobuf:"varint,12,opt,name=resource_count,json=resourceCount,proto3" json:"resource_count,omitempty"`
+	QueryHashes        []string               `protobuf:"bytes,13,rep,name=query_hashes,json=queryHashes,proto3" json:"query_hashes,omitempty"`
+	FrameQueryHashes   map[string]string      `protobuf:"bytes,14,rep,name=frame_query_hashes,json=frameQueryHashes,proto3" json:"frame_query_hashes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	VictimQueryHashes  []string               `protobuf:"bytes,15,rep,name=victim_query_hashes,json=victimQueryHashes,proto3" json:"victim_query_hashes,omitempty"`
+	PatternOccurrences int32                  `protobuf:"varint,16,opt,name=pattern_occurrences,json=patternOccurrences,proto3" json:"pattern_occurrences,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *DeadlockReport) Reset() {
@@ -178,11 +179,18 @@ func (x *DeadlockReport) GetVictimQueryHashes() []string {
 	return nil
 }
 
+func (x *DeadlockReport) GetPatternOccurrences() int32 {
+	if x != nil {
+		return x.PatternOccurrences
+	}
+	return 0
+}
+
 var File_database_monitoring_v1_deadlock_proto protoreflect.FileDescriptor
 
 const file_database_monitoring_v1_deadlock_proto_rawDesc = "" +
 	"\n" +
-	"%database_monitoring/v1/deadlock.proto\x12\x16database_monitoring.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a%database_monitoring/v1/snapshot.proto\"\xc2\x05\n" +
+	"%database_monitoring/v1/deadlock.proto\x12\x16database_monitoring.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a%database_monitoring/v1/snapshot.proto\"\xf3\x05\n" +
 	"\x0eDeadlockReport\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12>\n" +
 	"\x06server\x18\x02 \x01(\v2&.database_monitoring.v1.ServerMetadataR\x06server\x12;\n" +
@@ -202,7 +210,8 @@ const file_database_monitoring_v1_deadlock_proto_rawDesc = "" +
 	"\x0eresource_count\x18\f \x01(\x05R\rresourceCount\x12!\n" +
 	"\fquery_hashes\x18\r \x03(\tR\vqueryHashes\x12j\n" +
 	"\x12frame_query_hashes\x18\x0e \x03(\v2<.database_monitoring.v1.DeadlockReport.FrameQueryHashesEntryR\x10frameQueryHashes\x12.\n" +
-	"\x13victim_query_hashes\x18\x0f \x03(\tR\x11victimQueryHashes\x1aC\n" +
+	"\x13victim_query_hashes\x18\x0f \x03(\tR\x11victimQueryHashes\x12/\n" +
+	"\x13pattern_occurrences\x18\x10 \x01(\x05R\x12patternOccurrences\x1aC\n" +
 	"\x15FrameQueryHashesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01BUZSgithub.com/guilhermearpassos/database-monitoring/proto/database_monitoring/v1;dbmv1b\x06proto3"

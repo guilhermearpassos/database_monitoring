@@ -11,10 +11,20 @@ message ListDeadlocksRequest {
   string host = 3;
   repeated string databases = 4;
   string query_hash = 5;
+  int32 page = 6;
+  int32 page_size = 7;
+  repeated string patterns = 8;
+  string search = 9;
+  string view_mode = 10;
+  string sort_field = 11;
+  string sort_dir = 12;
 }
 
 message ListDeadlocksResponse {
   repeated database_monitoring.v1.DeadlockReport deadlocks = 1;
+  int64 total_count = 2;
+  int32 page = 3;
+  int32 page_size = 4;
 }
 
 message GetDeadlockRequest {
@@ -23,4 +33,36 @@ message GetDeadlockRequest {
 
 message GetDeadlockResponse {
   database_monitoring.v1.DeadlockReport deadlock = 1;
+}
+
+message DeadlockTimelineBucket {
+  google.protobuf.Timestamp timestamp = 1;
+  string pattern = 2;
+  int64 count = 3;
+}
+
+message DeadlockVictimQueryStat {
+  string query_hash = 1;
+  string database = 2;
+  int64 victim_count = 3;
+  int64 total_count = 4;
+}
+
+message GetDeadlocksSummaryRequest {
+  google.protobuf.Timestamp start = 1;
+  google.protobuf.Timestamp end = 2;
+  string host = 3;
+  repeated string databases = 4;
+  repeated string patterns = 5;
+  string query_hash = 6;
+  string search = 7;
+}
+
+message GetDeadlocksSummaryResponse {
+  int64 total_count = 1;
+  int64 distinct_patterns = 2;
+  int64 max_wait_ms = 3;
+  repeated string available_databases = 4;
+  repeated DeadlockTimelineBucket timeline = 5;
+  repeated DeadlockVictimQueryStat top_victim_queries = 6;
 }

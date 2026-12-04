@@ -2064,7 +2064,7 @@ const file_database_monitoring_querier_v2_querier_api_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"\\\n" +
 	"\x19ListServerSummaryResponse\x12?\n" +
-	"\aservers\x18\x01 \x03(\v2%.database_monitoring.v2.ServerSummaryR\aservers2\xd1\v\n" +
+	"\aservers\x18\x01 \x03(\v2%.database_monitoring.v2.ServerSummaryR\aservers2\xd1\f\n" +
 	"\n" +
 	"QuerierAPI\x12\x84\x01\n" +
 	"\x15ListSnapshotSummaries\x124.database_monitoring.v2.ListSnapshotSummariesRequest\x1a5.database_monitoring.v2.ListSnapshotSummariesResponse\x12f\n" +
@@ -2075,7 +2075,8 @@ const file_database_monitoring_querier_v2_querier_api_proto_rawDesc = "" +
 	"\x19GetQueryMetricsTimeSeries\x128.database_monitoring.v2.GetQueryMetricsTimeSeriesRequest\x1a9.database_monitoring.v2.GetQueryMetricsTimeSeriesResponse\x12~\n" +
 	"\x13ListPlansWithIssues\x122.database_monitoring.v2.ListPlansWithIssuesRequest\x1a3.database_monitoring.v2.ListPlansWithIssuesResponse\x12l\n" +
 	"\rListDeadlocks\x12,.database_monitoring.v2.ListDeadlocksRequest\x1a-.database_monitoring.v2.ListDeadlocksResponse\x12f\n" +
-	"\vGetDeadlock\x12*.database_monitoring.v2.GetDeadlockRequest\x1a+.database_monitoring.v2.GetDeadlockResponse\x12o\n" +
+	"\vGetDeadlock\x12*.database_monitoring.v2.GetDeadlockRequest\x1a+.database_monitoring.v2.GetDeadlockResponse\x12~\n" +
+	"\x13GetDeadlocksSummary\x122.database_monitoring.v2.GetDeadlocksSummaryRequest\x1a3.database_monitoring.v2.GetDeadlocksSummaryResponse\x12o\n" +
 	"\x0eListQueryPlans\x12-.database_monitoring.v2.ListQueryPlansRequest\x1a..database_monitoring.v2.ListQueryPlansResponse\x12\x87\x01\n" +
 	"\x16GetParsedExecutionPlan\x125.database_monitoring.v2.GetParsedExecutionPlanRequest\x1a6.database_monitoring.v2.GetParsedExecutionPlanResponse\x12\x87\x01\n" +
 	"\x16ListQuerySamplesByHash\x125.database_monitoring.v2.ListQuerySamplesByHashRequest\x1a6.database_monitoring.v2.ListQuerySamplesByHashResponseBaZ_github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/querier/v2;querierv2b\x06proto3"
@@ -2133,8 +2134,10 @@ var file_database_monitoring_querier_v2_querier_api_proto_goTypes = []any{
 	(*v1.DBSnapshot)(nil),                     // 36: database_monitoring.v1.DBSnapshot
 	(*ListDeadlocksRequest)(nil),              // 37: database_monitoring.v2.ListDeadlocksRequest
 	(*GetDeadlockRequest)(nil),                // 38: database_monitoring.v2.GetDeadlockRequest
-	(*ListDeadlocksResponse)(nil),             // 39: database_monitoring.v2.ListDeadlocksResponse
-	(*GetDeadlockResponse)(nil),               // 40: database_monitoring.v2.GetDeadlockResponse
+	(*GetDeadlocksSummaryRequest)(nil),        // 39: database_monitoring.v2.GetDeadlocksSummaryRequest
+	(*ListDeadlocksResponse)(nil),             // 40: database_monitoring.v2.ListDeadlocksResponse
+	(*GetDeadlockResponse)(nil),               // 41: database_monitoring.v2.GetDeadlockResponse
+	(*GetDeadlocksSummaryResponse)(nil),       // 42: database_monitoring.v2.GetDeadlocksSummaryResponse
 }
 var file_database_monitoring_querier_v2_querier_api_proto_depIdxs = []int32{
 	31, // 0: database_monitoring.v2.GetQueryMetricsTimeSeriesRequest.start:type_name -> google.protobuf.Timestamp
@@ -2186,23 +2189,25 @@ var file_database_monitoring_querier_v2_querier_api_proto_depIdxs = []int32{
 	11, // 46: database_monitoring.v2.QuerierAPI.ListPlansWithIssues:input_type -> database_monitoring.v2.ListPlansWithIssuesRequest
 	37, // 47: database_monitoring.v2.QuerierAPI.ListDeadlocks:input_type -> database_monitoring.v2.ListDeadlocksRequest
 	38, // 48: database_monitoring.v2.QuerierAPI.GetDeadlock:input_type -> database_monitoring.v2.GetDeadlockRequest
-	2,  // 49: database_monitoring.v2.QuerierAPI.ListQueryPlans:input_type -> database_monitoring.v2.ListQueryPlansRequest
-	5,  // 50: database_monitoring.v2.QuerierAPI.GetParsedExecutionPlan:input_type -> database_monitoring.v2.GetParsedExecutionPlanRequest
-	7,  // 51: database_monitoring.v2.QuerierAPI.ListQuerySamplesByHash:input_type -> database_monitoring.v2.ListQuerySamplesByHashRequest
-	21, // 52: database_monitoring.v2.QuerierAPI.ListSnapshotSummaries:output_type -> database_monitoring.v2.ListSnapshotSummariesResponse
-	23, // 53: database_monitoring.v2.QuerierAPI.GetSnapshot:output_type -> database_monitoring.v2.GetSnapshotResponse
-	26, // 54: database_monitoring.v2.QuerierAPI.ListServerSummary:output_type -> database_monitoring.v2.ListServerSummaryResponse
-	18, // 55: database_monitoring.v2.QuerierAPI.GetSampleDetails:output_type -> database_monitoring.v2.GetSampleDetailsResponse
-	15, // 56: database_monitoring.v2.QuerierAPI.ListQueryMetrics:output_type -> database_monitoring.v2.ListQueryMetricsResponse
-	1,  // 57: database_monitoring.v2.QuerierAPI.GetQueryMetricsTimeSeries:output_type -> database_monitoring.v2.GetQueryMetricsTimeSeriesResponse
-	12, // 58: database_monitoring.v2.QuerierAPI.ListPlansWithIssues:output_type -> database_monitoring.v2.ListPlansWithIssuesResponse
-	39, // 59: database_monitoring.v2.QuerierAPI.ListDeadlocks:output_type -> database_monitoring.v2.ListDeadlocksResponse
-	40, // 60: database_monitoring.v2.QuerierAPI.GetDeadlock:output_type -> database_monitoring.v2.GetDeadlockResponse
-	4,  // 61: database_monitoring.v2.QuerierAPI.ListQueryPlans:output_type -> database_monitoring.v2.ListQueryPlansResponse
-	6,  // 62: database_monitoring.v2.QuerierAPI.GetParsedExecutionPlan:output_type -> database_monitoring.v2.GetParsedExecutionPlanResponse
-	10, // 63: database_monitoring.v2.QuerierAPI.ListQuerySamplesByHash:output_type -> database_monitoring.v2.ListQuerySamplesByHashResponse
-	52, // [52:64] is the sub-list for method output_type
-	40, // [40:52] is the sub-list for method input_type
+	39, // 49: database_monitoring.v2.QuerierAPI.GetDeadlocksSummary:input_type -> database_monitoring.v2.GetDeadlocksSummaryRequest
+	2,  // 50: database_monitoring.v2.QuerierAPI.ListQueryPlans:input_type -> database_monitoring.v2.ListQueryPlansRequest
+	5,  // 51: database_monitoring.v2.QuerierAPI.GetParsedExecutionPlan:input_type -> database_monitoring.v2.GetParsedExecutionPlanRequest
+	7,  // 52: database_monitoring.v2.QuerierAPI.ListQuerySamplesByHash:input_type -> database_monitoring.v2.ListQuerySamplesByHashRequest
+	21, // 53: database_monitoring.v2.QuerierAPI.ListSnapshotSummaries:output_type -> database_monitoring.v2.ListSnapshotSummariesResponse
+	23, // 54: database_monitoring.v2.QuerierAPI.GetSnapshot:output_type -> database_monitoring.v2.GetSnapshotResponse
+	26, // 55: database_monitoring.v2.QuerierAPI.ListServerSummary:output_type -> database_monitoring.v2.ListServerSummaryResponse
+	18, // 56: database_monitoring.v2.QuerierAPI.GetSampleDetails:output_type -> database_monitoring.v2.GetSampleDetailsResponse
+	15, // 57: database_monitoring.v2.QuerierAPI.ListQueryMetrics:output_type -> database_monitoring.v2.ListQueryMetricsResponse
+	1,  // 58: database_monitoring.v2.QuerierAPI.GetQueryMetricsTimeSeries:output_type -> database_monitoring.v2.GetQueryMetricsTimeSeriesResponse
+	12, // 59: database_monitoring.v2.QuerierAPI.ListPlansWithIssues:output_type -> database_monitoring.v2.ListPlansWithIssuesResponse
+	40, // 60: database_monitoring.v2.QuerierAPI.ListDeadlocks:output_type -> database_monitoring.v2.ListDeadlocksResponse
+	41, // 61: database_monitoring.v2.QuerierAPI.GetDeadlock:output_type -> database_monitoring.v2.GetDeadlockResponse
+	42, // 62: database_monitoring.v2.QuerierAPI.GetDeadlocksSummary:output_type -> database_monitoring.v2.GetDeadlocksSummaryResponse
+	4,  // 63: database_monitoring.v2.QuerierAPI.ListQueryPlans:output_type -> database_monitoring.v2.ListQueryPlansResponse
+	6,  // 64: database_monitoring.v2.QuerierAPI.GetParsedExecutionPlan:output_type -> database_monitoring.v2.GetParsedExecutionPlanResponse
+	10, // 65: database_monitoring.v2.QuerierAPI.ListQuerySamplesByHash:output_type -> database_monitoring.v2.ListQuerySamplesByHashResponse
+	53, // [53:66] is the sub-list for method output_type
+	40, // [40:53] is the sub-list for method input_type
 	40, // [40:40] is the sub-list for extension type_name
 	40, // [40:40] is the sub-list for extension extendee
 	0,  // [0:40] is the sub-list for field type_name

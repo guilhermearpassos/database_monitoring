@@ -31,7 +31,8 @@ type DeadlockReport struct {
 	MaxWaitMs        int64
 	ProcessCount     int32
 	ResourceCount    int32
-	QueryHashes       []string
-	VictimQueryHashes []string
-	FrameQueryHashes  map[string]string
+	QueryHashes        []string
+	VictimQueryHashes  []string
+	FrameQueryHashes   map[string]string
+	PatternOccurrences int32
 }

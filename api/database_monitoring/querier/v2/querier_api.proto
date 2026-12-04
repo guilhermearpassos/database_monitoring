@@ -18,6 +18,7 @@ service QuerierAPI {
   rpc ListPlansWithIssues(ListPlansWithIssuesRequest) returns (ListPlansWithIssuesResponse);
   rpc ListDeadlocks(ListDeadlocksRequest) returns (ListDeadlocksResponse);
   rpc GetDeadlock(GetDeadlockRequest) returns (GetDeadlockResponse);
+  rpc GetDeadlocksSummary(GetDeadlocksSummaryRequest) returns (GetDeadlocksSummaryResponse);
   rpc ListQueryPlans(ListQueryPlansRequest) returns (ListQueryPlansResponse);
   rpc GetParsedExecutionPlan(GetParsedExecutionPlanRequest) returns (GetParsedExecutionPlanResponse);
   rpc ListQuerySamplesByHash(ListQuerySamplesByHashRequest) returns (ListQuerySamplesByHashResponse);

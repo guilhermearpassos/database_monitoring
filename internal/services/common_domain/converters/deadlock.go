@@ -27,9 +27,10 @@ func DeadlockReportToProto(d *common_domain.DeadlockReport) *dbmv1.DeadlockRepor
 		MaxWaitMs:        d.MaxWaitMs,
 		ProcessCount:     d.ProcessCount,
 		ResourceCount:    d.ResourceCount,
-		QueryHashes:       d.QueryHashes,
-		VictimQueryHashes: d.VictimQueryHashes,
-		FrameQueryHashes:  d.FrameQueryHashes,
+		QueryHashes:        d.QueryHashes,
+		VictimQueryHashes:  d.VictimQueryHashes,
+		FrameQueryHashes:   d.FrameQueryHashes,
+		PatternOccurrences: d.PatternOccurrences,
 	}
 }
 
@@ -45,20 +46,21 @@ func DeadlockReportToDomain(p *dbmv1.DeadlockReport) *common_domain.DeadlockRepo
 		}
 	}
 	return &common_domain.DeadlockReport{
-		ID:                p.GetId(),
-		Server:            srv,
-		OccurredAt:        p.GetOccurredAt().AsTime(),
-		XMLReport:         p.GetXmlReport(),
-		XMLHash:           p.GetXmlHash(),
-		Fingerprint:       p.GetFingerprint(),
-		Pattern:           p.GetPattern(),
-		Databases:         p.GetDatabases(),
-		VictimSPID:        p.GetVictimSpid(),
-		MaxWaitMs:         p.GetMaxWaitMs(),
-		ProcessCount:      p.GetProcessCount(),
-		ResourceCount:     p.GetResourceCount(),
-		QueryHashes:       p.GetQueryHashes(),
-		VictimQueryHashes: p.GetVictimQueryHashes(),
-		FrameQueryHashes:  p.GetFrameQueryHashes(),
+		ID:                 p.GetId(),
+		Server:             srv,
+		OccurredAt:         p.GetOccurredAt().AsTime(),
+		XMLReport:          p.GetXmlReport(),
+		XMLHash:            p.GetXmlHash(),
+		Fingerprint:        p.GetFingerprint(),
+		Pattern:            p.GetPattern(),
+		Databases:          p.GetDatabases(),
+		VictimSPID:         p.GetVictimSpid(),
+		MaxWaitMs:          p.GetMaxWaitMs(),
+		ProcessCount:       p.GetProcessCount(),
+		ResourceCount:      p.GetResourceCount(),
+		QueryHashes:        p.GetQueryHashes(),
+		VictimQueryHashes:  p.GetVictimQueryHashes(),
+		FrameQueryHashes:   p.GetFrameQueryHashes(),
+		PatternOccurrences: p.GetPatternOccurrences(),
 	}
 }

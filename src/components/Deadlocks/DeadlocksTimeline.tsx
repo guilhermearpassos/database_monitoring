@@ -11,7 +11,7 @@ import {
 } from '@grafana/data';
 import { GraphDrawStyle } from '@grafana/schema';
 import { Card, LoadingPlaceholder, useStyles2, useTheme2 } from '@grafana/ui';
-import { DeadlockItem } from './types';
+import { DeadlockItem, DeadlockTimelineBucket } from './types';
 import { MyGraph } from '../../pages/graph';
 
 const getStyles = (theme: GrafanaTheme2) => ({
@@ -63,6 +63,21 @@ export function buildDeadlocksDataFrame(deadlocks: DeadlockItem[], timeRange: Ti
   if (deadlocks.length === 0) {
     return [];
   }
+  const buckets: DeadlockTimelineBucket[] = deadlocks.map((dl) => ({
+    timestamp: dl.timestamp,
+    pattern: dl.diagnosis?.pattern || '',
+    count: 1,
+  }));
+  return buildDeadlocksTimelineDataFrame(buckets, timeRange);
+}
+
+export function buildDeadlocksTimelineDataFrame(
+  buckets: DeadlockTimelineBucket[],
+  timeRange: TimeRange
+): DataFrame[] {
+  if (buckets.length === 0) {
+    return [];
+  }
   const fromMs = timeRange.from.valueOf();
   const toMs = timeRange.to.valueOf();
   const spanMs = Math.max(60_000, toMs - fromMs);
@@ -75,16 +90,16 @@ export function buildDeadlocksDataFrame(deadlocks: DeadlockItem[], timeRange: Ti
   }
 
   const seriesByPattern = new Map<string, number[]>();
-  for (const dl of deadlocks) {
-    const tsMs = new Date(dl.timestamp).getTime();
-    if (!Number.isFinite(tsMs) || tsMs < fromMs || tsMs > toMs) {
+  for (const b of buckets) {
+    const tsMs = new Date(b.timestamp).getTime();
+    if (!Number.isFinite(tsMs) || tsMs < fromMs - intervalMs || tsMs > toMs) {
       continue;
     }
-    const idx = Math.min(points - 1, Math.floor((tsMs - fromMs) / intervalMs));
+    const idx = Math.max(0, Math.min(points - 1, Math.floor((tsMs - fromMs) / intervalMs)));
     if (!Number.isFinite(idx) || idx < 0 || idx >= points) {
       continue;
     }
-    const rawPattern = dl.diagnosis?.pattern || '';
+    const rawPattern = b.pattern || '';
     const match = PATTERN_SERIES_META.find((m) => m.key === rawPattern);
     const label = match ? match.label : 'Other Lock Cycle';
     let arr = seriesByPattern.get(label);
@@ -92,7 +107,7 @@ export function buildDeadlocksDataFrame(deadlocks: DeadlockItem[], timeRange: Ti
       arr = new Array<number>(points).fill(0);
       seriesByPattern.set(label, arr);
     }
-    arr[idx] += 1;
+    arr[idx] += b.count || 0;
   }
 
   if (seriesByPattern.size === 0) {
@@ -116,16 +131,22 @@ export function buildDeadlocksDataFrame(deadlocks: DeadlockItem[], timeRange: Ti
 }
 
 export const DeadlocksTimeline: React.FC<{
-  deadlocks: DeadlockItem[];
+  deadlocks?: DeadlockItem[];
+  buckets?: DeadlockTimelineBucket[];
   timeRange: TimeRange;
   loading?: boolean;
   onTimeRangeChange: (range: TimeRange) => void;
-}> = ({ deadlocks, timeRange, loading = false, onTimeRangeChange }) => {
+}> = ({ deadlocks, buckets, timeRange, loading = false, onTimeRangeChange }) => {
   const styles = useStyles2(getStyles);
   const theme = useTheme2();
   const eventBus = useMemo(() => new EventBusSrv(), []);
 
-  const frames = useMemo(() => buildDeadlocksDataFrame(deadlocks, timeRange), [deadlocks, timeRange]);
+  const frames = useMemo(() => {
+    if (buckets !== undefined) {
+      return buildDeadlocksTimelineDataFrame(buckets, timeRange);
+    }
+    return buildDeadlocksDataFrame(deadlocks ?? [], timeRange);
+  }, [buckets, deadlocks, timeRange]);
 
   const seriesColors = useMemo<Record<string, string>>(
     () => ({
@@ -146,7 +167,7 @@ export const DeadlocksTimeline: React.FC<{
       </Card.Actions>
       <Card.Description>
         <div className={styles.chartContainer}>
-          {loading && deadlocks.length === 0 ? (
+          {loading && frames.length === 0 ? (
             <LoadingPlaceholder text="Loading deadlocks chart..." />
           ) : frames.length > 0 ? (
             <MyGraph

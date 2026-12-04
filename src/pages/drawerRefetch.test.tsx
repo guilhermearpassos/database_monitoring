@@ -193,10 +193,21 @@ describe('Table auto-refetch regression on drawer close', () => {
           },
         });
       }
-      if (url.includes('/resources/deadlocks')) {
+      if (url.includes('/resources/deadlocksSummary')) {
         return of({
           data: {
-            deadlocks: [
+            total_count: 2,
+            distinct_patterns: 1,
+            max_wait_ms: 3412,
+            available_databases: ['OrdersDB'],
+            timeline: [{ timestamp: '2026-11-27T10:18:00Z', pattern: 'reverse_order', count: 2 }],
+            top_victim_queries: [],
+          },
+        });
+      }
+      if (url.includes('/resources/deadlocks?')) {
+        const isPatterns = url.includes('view=patterns');
+        const allDeadlocks = [
               {
                 id: 'dl-1',
                 server: 'sql-prod',
@@ -305,7 +316,14 @@ describe('Table auto-refetch regression on drawer close', () => {
                 },
                 xml_report: '<deadlock/>',
               },
-            ],
+        ];
+        const items = isPatterns ? [allDeadlocks[0]] : allDeadlocks;
+        return of({
+          data: {
+            deadlocks: items,
+            total_count: items.length,
+            page: 1,
+            page_size: 25,
             available_databases: ['OrdersDB'],
           },
         });
@@ -488,15 +506,17 @@ describe('Table auto-refetch regression on drawer close', () => {
     );
 
     await waitFor(() => expect(screen.getByText('UPDATE dbo.Inventory SET Qty = Qty - 1;')).toBeInTheDocument());
-    expect(countFetches('/resources/deadlocks')).toBe(1);
+    expect(countFetches('/resources/deadlocks?')).toBe(1);
+    expect(countFetches('/resources/deadlocksSummary?')).toBe(1);
 
     // Events mode shows both deadlock rows
     expect(screen.getAllByRole('row')).toHaveLength(3); // 1 header + 2 rows
 
-    // Switch to Grouped Patterns -> deduplicates by fingerprint into 1 row
+    // Switch to Grouped Patterns -> backend fetches view=patterns without refetching summary/timeline
     fireEvent.click(screen.getByLabelText('Grouped Patterns'));
-    expect(screen.getAllByRole('row')).toHaveLength(2);
-    expect(countFetches('/resources/deadlocks')).toBe(1);
+    await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(2));
+    expect(countFetches('/resources/deadlocks?')).toBe(2);
+    expect(countFetches('/resources/deadlocksSummary?')).toBe(1);
 
     // Open details drawer
     fireEvent.click(screen.getByText('UPDATE dbo.Inventory SET Qty = Qty - 1;').closest('tr')!);
@@ -504,11 +524,96 @@ describe('Table auto-refetch regression on drawer close', () => {
     expect(screen.getByText(/Automated Diagnosis: Reverse-Order Lock Cycle/)).toBeInTheDocument();
     expect(screen.getByTestId('deadlock-node-p1')).toBeInTheDocument();
 
-    // Close details drawer -> must NOT re-fetch /resources/deadlocks
+    // Close details drawer -> must NOT re-fetch /resources/deadlocks or /resources/deadlocksSummary
     fireEvent.click(screen.getByRole('button', { name: 'Close Drawer' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(countFetches('/resources/deadlocks')).toBe(1);
+    expect(countFetches('/resources/deadlocks?')).toBe(2);
+    expect(countFetches('/resources/deadlocksSummary?')).toBe(1);
     expect(countFetches('/resources/deadlock?')).toBe(0);
+  });
+
+  test('Deadlocks page paginates via backend page/pageSize without refetching deadlocksSummary', async () => {
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((req: { url: string }) => {
+      if (req.url.includes('/resources/deadlocks?')) {
+        const page = req.url.includes('page=2') ? 2 : 1;
+        return of({
+          data: {
+            deadlocks: [
+              {
+                id: `dl-p${page}`,
+                server: 'sql-prod',
+                timestamp: '2026-11-27T10:18:42Z',
+                xml_hash: `hash-p${page}`,
+                fingerprint: `fp-p${page}`,
+                pattern_occurrences: 1,
+                victim_spid: page === 2 ? '99' : '64',
+                databases: ['OrdersDB'],
+                max_wait_ms: 1500,
+                processes: [
+                  {
+                    id: 'p1',
+                    is_victim: true,
+                    spid: page === 2 ? '99' : '64',
+                    ecid: '0',
+                    status: 'suspended',
+                    wait_time_ms: 1500,
+                    wait_resource: 'KEY: 6:1',
+                    lock_mode: 'X',
+                    log_used: 100,
+                    priority: '0',
+                    tran_count: '1',
+                    transaction_name: 'user_transaction',
+                    isolation_level: 'read committed (2)',
+                    client_app: 'App',
+                    host_name: 'host',
+                    login_name: 'sa',
+                    current_db: '6',
+                    current_db_name: 'OrdersDB',
+                    frames: [],
+                    input_buf: `SELECT page_${page};`,
+                    active_sql: `SELECT page_${page};`,
+                  },
+                ],
+                resources: [],
+                diagnosis: {
+                  pattern: 'reverse_order',
+                  pattern_label: 'Reverse-Order Lock Cycle',
+                  severity: 'error',
+                  summary: 'Summary',
+                  recommendations: [],
+                  steps: [],
+                },
+                xml_report: '<deadlock/>',
+              },
+            ],
+            total_count: 60,
+            page,
+            page_size: 25,
+            available_databases: ['OrdersDB'],
+          },
+        });
+      }
+      return baseImpl(req);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/deadlocks?server=sql-prod']}>
+        <Routes>
+          <Route path="/deadlocks" element={<PageFour />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByText('SELECT page_1;')).toBeInTheDocument());
+    expect(screen.getByText('Page 1 of 3')).toBeInTheDocument();
+    expect(countFetches('/resources/deadlocksSummary?')).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(screen.getByText('SELECT page_2;')).toBeInTheDocument());
+    expect(screen.getByText('Page 2 of 3')).toBeInTheDocument();
+    expect(countFetches('/resources/deadlocks?')).toBe(2);
+    expect(countFetches('/resources/deadlocksSummary?')).toBe(1);
   });
 
   test('Deadlocks deep link with deadlockId loads drawer directly while table request is still pending', async () => {

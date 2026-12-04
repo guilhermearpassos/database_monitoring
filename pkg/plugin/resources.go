@@ -80,6 +80,7 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/queryExecutionPlan", a.handleQueryExecutionPlan)
 	mux.HandleFunc("/querySamples", a.handleQuerySamples)
 	mux.HandleFunc("/deadlocks", a.handleDeadlocks)
+	mux.HandleFunc("/deadlocksSummary", a.handleDeadlocksSummary)
 	mux.HandleFunc("/deadlock", a.handleGetDeadlock)
 }
 
@@ -2369,24 +2370,28 @@ func buildDeadlockItems(raw []*dbmv1.DeadlockReport, server string, dbFilter []s
 			srv = server
 		}
 		items = append(items, DeadlockItemDTO{
-			ID:          r.GetId(),
-			Server:      srv,
-			Timestamp:   r.GetOccurredAt().AsTime(),
-			XMLHash:     xmlHash,
-			Fingerprint: fingerprint,
-			VictimSPID:        victimSPID,
-			Databases:         dbs,
-			QueryHashes:       queryHashes,
-			VictimQueryHashes: victimQueryHashes,
-			MaxWaitMs:         maxWaitMs,
-			Processes:   processes,
-			Resources:   resources,
-			Diagnosis:   diagnosis,
-			XMLReport:   deadlock.ExtractDeadlockElement(r.GetXmlReport()),
+			ID:                 r.GetId(),
+			Server:             srv,
+			Timestamp:          r.GetOccurredAt().AsTime(),
+			XMLHash:            xmlHash,
+			Fingerprint:        fingerprint,
+			PatternOccurrences: int(r.GetPatternOccurrences()),
+			VictimSPID:         victimSPID,
+			Databases:          dbs,
+			QueryHashes:        queryHashes,
+			VictimQueryHashes:  victimQueryHashes,
+			MaxWaitMs:          maxWaitMs,
+			Processes:          processes,
+			Resources:          resources,
+			Diagnosis:          diagnosis,
+			XMLReport:          deadlock.ExtractDeadlockElement(r.GetXmlReport()),
 		})
 	}
 
 	for i := range items {
+		if items[i].PatternOccurrences > 0 {
+			continue
+		}
 		cnt := fpCounts[items[i].Fingerprint]
 		if cnt <= 0 {
 			cnt = 1
@@ -2400,6 +2405,18 @@ func buildDeadlockItems(raw []*dbmv1.DeadlockReport, server string, dbFilter []s
 	}
 	slices.Sort(availDBs)
 	return items, availDBs
+}
+
+func parseCSVQueryParam(raw string) []string {
+	var out []string
+	if trimmedRaw := strings.TrimSpace(raw); trimmedRaw != "" {
+		for _, part := range strings.Split(trimmedRaw, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
 }
 
 func (a *App) handleDeadlocks(w http.ResponseWriter, r *http.Request) {
@@ -2416,24 +2433,41 @@ func (a *App) handleDeadlocks(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		end = time.Now()
 	}
-	var dbFilter []string
-	if raw := strings.TrimSpace(r.URL.Query().Get("databases")); raw != "" {
-		for _, part := range strings.Split(raw, ",") {
-			if trimmed := strings.TrimSpace(part); trimmed != "" {
-				dbFilter = append(dbFilter, trimmed)
-			}
+
+	dbFilter := parseCSVQueryParam(r.URL.Query().Get("databases"))
+	patternFilter := parseCSVQueryParam(r.URL.Query().Get("patterns"))
+	queryHash := strings.TrimSpace(r.URL.Query().Get("queryHash"))
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	viewMode := strings.TrimSpace(r.URL.Query().Get("view"))
+	sortField := strings.TrimSpace(r.URL.Query().Get("sort"))
+	sortDir := strings.TrimSpace(r.URL.Query().Get("dir"))
+
+	page := 1
+	if rawPage := strings.TrimSpace(r.URL.Query().Get("page")); rawPage != "" {
+		if v, pErr := strconv.Atoi(rawPage); pErr == nil && v > 0 {
+			page = v
+		}
+	}
+	pageSize := 25
+	if rawSize := strings.TrimSpace(r.URL.Query().Get("pageSize")); rawSize != "" {
+		if v, pErr := strconv.Atoi(rawSize); pErr == nil && v > 0 {
+			pageSize = v
 		}
 	}
 
-	queryHash := strings.TrimSpace(r.URL.Query().Get("queryHash"))
-
-	// Fetch unfiltered by database so AvailableDatabases reflects all databases in the window,
-	// then filter items in buildDeadlockItems (matches handlePlanAnalysis behavior).
 	resp, err := a.client.ListDeadlocks(r.Context(), &querierv2.ListDeadlocksRequest{
 		Start:     timestamppb.New(start),
 		End:       timestamppb.New(end),
 		Host:      server,
+		Databases: dbFilter,
+		Patterns:  patternFilter,
 		QueryHash: queryHash,
+		Search:    search,
+		ViewMode:  viewMode,
+		SortField: sortField,
+		SortDir:   sortDir,
+		Page:      int32(page),
+		PageSize:  int32(pageSize),
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -2441,9 +2475,85 @@ func (a *App) handleDeadlocks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items, availDBs := buildDeadlockItems(resp.GetDeadlocks(), server, dbFilter)
+	totalCount := resp.GetTotalCount()
+	if totalCount == 0 && len(items) > 0 {
+		totalCount = int64(len(items))
+	}
+	respPage := int(resp.GetPage())
+	if respPage <= 0 {
+		respPage = page
+	}
+	respPageSize := int(resp.GetPageSize())
+	if respPageSize <= 0 {
+		respPageSize = pageSize
+	}
 	writeJSON(w, DeadlocksResponse{
 		Deadlocks:          items,
+		TotalCount:         totalCount,
+		Page:               respPage,
+		PageSize:           respPageSize,
 		AvailableDatabases: availDBs,
+	})
+}
+
+func (a *App) handleDeadlocksSummary(w http.ResponseWriter, r *http.Request) {
+	server := r.URL.Query().Get("server")
+	if server == "" {
+		http.Error(w, "server is required", http.StatusBadRequest)
+		return
+	}
+	start, err := time.Parse(time.RFC3339, r.URL.Query().Get("start"))
+	if err != nil {
+		start = time.Now().Add(-24 * time.Hour)
+	}
+	end, err := time.Parse(time.RFC3339, r.URL.Query().Get("end"))
+	if err != nil {
+		end = time.Now()
+	}
+
+	resp, err := a.client.GetDeadlocksSummary(r.Context(), &querierv2.GetDeadlocksSummaryRequest{
+		Start:     timestamppb.New(start),
+		End:       timestamppb.New(end),
+		Host:      server,
+		Databases: parseCSVQueryParam(r.URL.Query().Get("databases")),
+		Patterns:  parseCSVQueryParam(r.URL.Query().Get("patterns")),
+		QueryHash: strings.TrimSpace(r.URL.Query().Get("queryHash")),
+		Search:    strings.TrimSpace(r.URL.Query().Get("q")),
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	availDBs := resp.GetAvailableDatabases()
+	if availDBs == nil {
+		availDBs = []string{}
+	}
+	timeline := make([]DeadlockTimelineBucketDTO, 0, len(resp.GetTimeline()))
+	for _, b := range resp.GetTimeline() {
+		timeline = append(timeline, DeadlockTimelineBucketDTO{
+			Timestamp: b.GetTimestamp().AsTime(),
+			Pattern:   b.GetPattern(),
+			Count:     b.GetCount(),
+		})
+	}
+	topVictims := make([]DeadlockVictimQueryStatDTO, 0, len(resp.GetTopVictimQueries()))
+	for _, v := range resp.GetTopVictimQueries() {
+		topVictims = append(topVictims, DeadlockVictimQueryStatDTO{
+			QueryHash:   v.GetQueryHash(),
+			Database:    v.GetDatabase(),
+			VictimCount: v.GetVictimCount(),
+			TotalCount:  v.GetTotalCount(),
+		})
+	}
+
+	writeJSON(w, DeadlocksSummaryResponse{
+		TotalCount:         resp.GetTotalCount(),
+		DistinctPatterns:   resp.GetDistinctPatterns(),
+		MaxWaitMs:          resp.GetMaxWaitMs(),
+		AvailableDatabases: availDBs,
+		Timeline:           timeline,
+		TopVictimQueries:   topVictims,
 	})
 }
 

@@ -69,17 +69,38 @@ func (m *mockQuerierService) ListDeadlocks(_ context.Context, _ *querierv2.ListD
 	return &querierv2.ListDeadlocksResponse{
 		Deadlocks: []*dbmv1.DeadlockReport{
 			{
-				Id:         "dl-1",
-				Server:     &dbmv1.ServerMetadata{Host: "localhost", Type: "mssql"},
-				OccurredAt: now,
-				XmlReport:  xml1,
+				Id:                 "dl-1",
+				Server:             &dbmv1.ServerMetadata{Host: "localhost", Type: "mssql"},
+				OccurredAt:         now,
+				XmlReport:          xml1,
+				PatternOccurrences: 2,
 			},
 			{
-				Id:         "dl-2",
-				Server:     &dbmv1.ServerMetadata{Host: "localhost", Type: "mssql"},
-				OccurredAt: timestamppb.New(now.AsTime().Add(-5 * time.Minute)),
-				XmlReport:  xml1,
+				Id:                 "dl-2",
+				Server:             &dbmv1.ServerMetadata{Host: "localhost", Type: "mssql"},
+				OccurredAt:         timestamppb.New(now.AsTime().Add(-5 * time.Minute)),
+				XmlReport:          xml1,
+				PatternOccurrences: 2,
 			},
+		},
+		TotalCount: 2,
+		Page:       1,
+		PageSize:   25,
+	}, nil
+}
+
+func (m *mockQuerierService) GetDeadlocksSummary(_ context.Context, _ *querierv2.GetDeadlocksSummaryRequest) (*querierv2.GetDeadlocksSummaryResponse, error) {
+	now := timestamppb.Now()
+	return &querierv2.GetDeadlocksSummaryResponse{
+		TotalCount:         2,
+		DistinctPatterns:   1,
+		MaxWaitMs:          3200,
+		AvailableDatabases: []string{"orders_db"},
+		Timeline: []*querierv2.DeadlockTimelineBucket{
+			{Timestamp: now, Pattern: "reverse_order", Count: 2},
+		},
+		TopVictimQueries: []*querierv2.DeadlockVictimQueryStat{
+			{QueryHash: "hash-victim", Database: "orders_db", VictimCount: 2, TotalCount: 2},
 		},
 	}, nil
 }
@@ -534,12 +555,35 @@ func TestCallResourceAndHealth(t *testing.T) {
 		var parsed DeadlocksResponse
 		require.NoError(t, json.Unmarshal(r.response.Body, &parsed))
 		require.Equal(t, []string{"orders_db"}, parsed.AvailableDatabases)
+		require.Equal(t, int64(2), parsed.TotalCount)
+		require.Equal(t, 1, parsed.Page)
+		require.Equal(t, 25, parsed.PageSize)
 		require.Len(t, parsed.Deadlocks, 2)
 		require.Equal(t, 2, parsed.Deadlocks[0].PatternOccurrences)
 		require.Equal(t, "reverse_order", parsed.Deadlocks[0].Diagnosis.Pattern)
 		require.Equal(t, "64", parsed.Deadlocks[0].VictimSPID)
 		require.Len(t, parsed.Deadlocks[0].Processes, 2)
 		require.Len(t, parsed.Deadlocks[0].Resources, 2)
+	})
+
+	t.Run("deadlocksSummary endpoint returns KPIs, timeline buckets, and top victim queries", func(t *testing.T) {
+		var r mockCallResourceResponseSender
+		err := app.CallResource(context.Background(), &backend.CallResourceRequest{
+			Method: http.MethodGet,
+			URL:    "deadlocksSummary?server=localhost",
+			Path:   "deadlocksSummary",
+		}, &r)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, r.response.Status)
+
+		var summary DeadlocksSummaryResponse
+		require.NoError(t, json.Unmarshal(r.response.Body, &summary))
+		require.Equal(t, int64(2), summary.TotalCount)
+		require.Equal(t, int64(1), summary.DistinctPatterns)
+		require.Equal(t, int64(3200), summary.MaxWaitMs)
+		require.Equal(t, []string{"orders_db"}, summary.AvailableDatabases)
+		require.Len(t, summary.Timeline, 1)
+		require.Len(t, summary.TopVictimQueries, 1)
 	})
 
 	t.Run("deadlock endpoint fetches a single deadlock directly by id", func(t *testing.T) {

@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
-import { Button, RadioButtonGroup, Tooltip, useStyles2 } from '@grafana/ui';
+import { Button, LoadingPlaceholder, RadioButtonGroup, Tooltip, useStyles2 } from '@grafana/ui';
 import { ArrowDown, ArrowUp, ArrowUpDown, Download } from 'lucide-react';
 import { DeadlockItem, DeadlocksSortField, DeadlocksViewMode, SortDirection } from './types';
 import { downloadTextFile, formatDurationMs } from '../../utils/sqlHelpers';
@@ -166,70 +166,41 @@ function escapeCSV(val: unknown): string {
 
 export const DeadlocksTable: React.FC<{
   deadlocks: DeadlockItem[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  loading?: boolean;
   viewMode: DeadlocksViewMode;
   onViewModeChange: (mode: DeadlocksViewMode) => void;
   sortField: DeadlocksSortField;
   sortDir: SortDirection;
   onSortChange: (field: DeadlocksSortField) => void;
+  onPageChange: (page: number) => void;
+  onPageSizeChange: (pageSize: number) => void;
   onSelectDeadlock: (item: DeadlockItem) => void;
 }> = ({
   deadlocks,
+  totalCount,
+  page,
+  pageSize,
+  loading = false,
   viewMode,
   onViewModeChange,
   sortField,
   sortDir,
   onSortChange,
+  onPageChange,
+  onPageSizeChange,
   onSelectDeadlock,
 }) => {
   const styles = useStyles2(getStyles);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
 
-  const displayedItems = useMemo(() => {
-    if (viewMode !== 'patterns') {
-      return deadlocks;
-    }
-    const byFp = new Map<string, DeadlockItem>();
-    for (const dl of deadlocks) {
-      const key = dl.fingerprint || dl.id;
-      const existing = byFp.get(key);
-      if (!existing) {
-        byFp.set(key, { ...dl, pattern_occurrences: 1 });
-      } else {
-        existing.pattern_occurrences += 1;
-        if (new Date(dl.timestamp).getTime() > new Date(existing.timestamp).getTime()) {
-          byFp.set(key, { ...dl, pattern_occurrences: existing.pattern_occurrences });
-        }
-      }
-    }
-    return Array.from(byFp.values());
-  }, [deadlocks, viewMode]);
-
-  const sorted = useMemo(() => {
-    const copy = [...displayedItems];
-    const dir = sortDir === 'asc' ? 1 : -1;
-    copy.sort((a, b) => {
-      switch (sortField) {
-        case 'occurrences':
-          return (a.pattern_occurrences - b.pattern_occurrences) * dir;
-        case 'max_wait_ms':
-          return (a.max_wait_ms - b.max_wait_ms) * dir;
-        case 'pattern':
-          return (a.diagnosis?.pattern_label || '').localeCompare(b.diagnosis?.pattern_label || '') * dir;
-        case 'timestamp':
-        default:
-          return (new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()) * dir;
-      }
-    });
-    return copy;
-  }, [displayedItems, sortField, sortDir]);
-
-  const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const pageItems = useMemo(() => {
-    const start = (safePage - 1) * pageSize;
-    return sorted.slice(start, start + pageSize);
-  }, [sorted, safePage, pageSize]);
+  const effectiveTotal = Math.max(totalCount, deadlocks.length);
+  const totalPages = Math.max(1, Math.ceil(effectiveTotal / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const pageItems = deadlocks;
+  const rangeStart = pageItems.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
+  const rangeEnd = pageItems.length === 0 ? 0 : Math.min((safePage - 1) * pageSize + pageItems.length, effectiveTotal);
 
   const renderSortIcon = (field: DeadlocksSortField) => {
     if (sortField !== field) {
@@ -254,7 +225,7 @@ export const DeadlocksTable: React.FC<{
 
   const handleExportCSV = () => {
     const header = ['Timestamp', 'Pattern', 'Occurrences', 'Databases', 'VictimSPID', 'MaxWaitMs', 'Resources', 'VictimSQL'];
-    const rows = sorted.map((d) => {
+    const rows = pageItems.map((d) => {
       const victim = (d.processes ?? []).find((p) => p.is_victim) ?? d.processes?.[0];
       const resList = (d.resources ?? [])
         .map((r) => (r.index_name ? `${r.short_object}[${r.index_name}]` : r.short_object))
@@ -273,13 +244,23 @@ export const DeadlocksTable: React.FC<{
         .join(',');
     });
     downloadTextFile(
-      `sqlsights-deadlocks-${new Date().toISOString().slice(0, 19)}.csv`,
+      `sqlsights-deadlocks-page${safePage}-${new Date().toISOString().slice(0, 19)}.csv`,
       [header.join(','), ...rows].join('\n'),
       'text/csv;charset=utf-8'
     );
   };
 
-  if (deadlocks.length === 0) {
+  if (loading && pageItems.length === 0) {
+    return (
+      <div className={styles.wrapper}>
+        <div className={styles.emptyState}>
+          <LoadingPlaceholder text="Loading deadlock reports..." />
+        </div>
+      </div>
+    );
+  }
+
+  if (pageItems.length === 0) {
     return (
       <div className={styles.wrapper}>
         <div className={styles.emptyState}>
@@ -290,11 +271,11 @@ export const DeadlocksTable: React.FC<{
   }
 
   return (
-    <div className={styles.wrapper}>
+    <div className={styles.wrapper} style={{ opacity: loading ? 0.65 : 1, transition: 'opacity 0.15s ease' }}>
       <div className={styles.toolbar}>
         <span>
-          Showing <strong>{(safePage - 1) * pageSize + 1}</strong>–
-          <strong>{Math.min(safePage * pageSize, sorted.length)}</strong> of <strong>{sorted.length}</strong>{' '}
+          Showing <strong>{rangeStart.toLocaleString()}</strong>–<strong>{rangeEnd.toLocaleString()}</strong> of{' '}
+          <strong>{effectiveTotal.toLocaleString()}</strong>{' '}
           {viewMode === 'patterns' ? 'distinct patterns' : 'deadlocks'}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -304,7 +285,6 @@ export const DeadlocksTable: React.FC<{
             value={viewMode}
             onChange={(mode) => {
               onViewModeChange(mode);
-              setPage(1);
             }}
           />
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -312,8 +292,7 @@ export const DeadlocksTable: React.FC<{
             <select
               value={pageSize}
               onChange={(e) => {
-                setPageSize(Number(e.target.value));
-                setPage(1);
+                onPageSizeChange(Number(e.target.value));
               }}
               style={{ padding: '2px 6px', borderRadius: 3 }}
             >
@@ -447,14 +426,19 @@ export const DeadlocksTable: React.FC<{
             Page {safePage} of {totalPages}
           </span>
           <div style={{ display: 'flex', gap: 8 }}>
-            <Button size="sm" variant="secondary" disabled={safePage <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={loading || safePage <= 1}
+              onClick={() => onPageChange(Math.max(1, safePage - 1))}
+            >
               Previous
             </Button>
             <Button
               size="sm"
               variant="secondary"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              disabled={loading || safePage >= totalPages}
+              onClick={() => onPageChange(Math.min(totalPages, safePage + 1))}
             >
               Next
             </Button>

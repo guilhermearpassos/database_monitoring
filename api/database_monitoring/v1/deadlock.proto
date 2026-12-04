@@ -21,4 +21,5 @@ message DeadlockReport {
   repeated string query_hashes = 13;
   map<string, string> frame_query_hashes = 14;
   repeated string victim_query_hashes = 15;
+  int32 pattern_occurrences = 16;
 }

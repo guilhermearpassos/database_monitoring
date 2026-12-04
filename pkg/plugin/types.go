@@ -528,5 +528,30 @@ type DeadlockItemDTO struct {
 
 type DeadlocksResponse struct {
 	Deadlocks          []DeadlockItemDTO `json:"deadlocks"`
+	TotalCount         int64             `json:"total_count"`
+	Page               int               `json:"page"`
+	PageSize           int               `json:"page_size"`
 	AvailableDatabases []string          `json:"available_databases"`
+}
+
+type DeadlockTimelineBucketDTO struct {
+	Timestamp time.Time `json:"timestamp"`
+	Pattern   string    `json:"pattern"`
+	Count     int64     `json:"count"`
+}
+
+type DeadlockVictimQueryStatDTO struct {
+	QueryHash   string `json:"query_hash"`
+	Database    string `json:"database"`
+	VictimCount int64  `json:"victim_count"`
+	TotalCount  int64  `json:"total_count"`
+}
+
+type DeadlocksSummaryResponse struct {
+	TotalCount         int64                        `json:"total_count"`
+	DistinctPatterns   int64                        `json:"distinct_patterns"`
+	MaxWaitMs          int64                        `json:"max_wait_ms"`
+	AvailableDatabases []string                     `json:"available_databases"`
+	Timeline           []DeadlockTimelineBucketDTO  `json:"timeline"`
+	TopVictimQueries   []DeadlockVictimQueryStatDTO `json:"top_victim_queries"`
 }

@@ -30,6 +30,13 @@ type ListDeadlocksRequest struct {
 	Host          string                 `protobuf:"bytes,3,opt,name=host,proto3" json:"host,omitempty"`
 	Databases     []string               `protobuf:"bytes,4,rep,name=databases,proto3" json:"databases,omitempty"`
 	QueryHash     string                 `protobuf:"bytes,5,opt,name=query_hash,json=queryHash,proto3" json:"query_hash,omitempty"`
+	Page          int32                  `protobuf:"varint,6,opt,name=page,proto3" json:"page,omitempty"`
+	PageSize      int32                  `protobuf:"varint,7,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	Patterns      []string               `protobuf:"bytes,8,rep,name=patterns,proto3" json:"patterns,omitempty"`
+	Search        string                 `protobuf:"bytes,9,opt,name=search,proto3" json:"search,omitempty"`
+	ViewMode      string                 `protobuf:"bytes,10,opt,name=view_mode,json=viewMode,proto3" json:"view_mode,omitempty"`
+	SortField     string                 `protobuf:"bytes,11,opt,name=sort_field,json=sortField,proto3" json:"sort_field,omitempty"`
+	SortDir       string                 `protobuf:"bytes,12,opt,name=sort_dir,json=sortDir,proto3" json:"sort_dir,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -99,9 +106,61 @@ func (x *ListDeadlocksRequest) GetQueryHash() string {
 	return ""
 }
 
+func (x *ListDeadlocksRequest) GetPage() int32 {
+	if x != nil {
+		return x.Page
+	}
+	return 0
+}
+
+func (x *ListDeadlocksRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListDeadlocksRequest) GetPatterns() []string {
+	if x != nil {
+		return x.Patterns
+	}
+	return nil
+}
+
+func (x *ListDeadlocksRequest) GetSearch() string {
+	if x != nil {
+		return x.Search
+	}
+	return ""
+}
+
+func (x *ListDeadlocksRequest) GetViewMode() string {
+	if x != nil {
+		return x.ViewMode
+	}
+	return ""
+}
+
+func (x *ListDeadlocksRequest) GetSortField() string {
+	if x != nil {
+		return x.SortField
+	}
+	return ""
+}
+
+func (x *ListDeadlocksRequest) GetSortDir() string {
+	if x != nil {
+		return x.SortDir
+	}
+	return ""
+}
+
 type ListDeadlocksResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Deadlocks     []*v1.DeadlockReport   `protobuf:"bytes,1,rep,name=deadlocks,proto3" json:"deadlocks,omitempty"`
+	TotalCount    int64                  `protobuf:"varint,2,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
+	Page          int32                  `protobuf:"varint,3,opt,name=page,proto3" json:"page,omitempty"`
+	PageSize      int32                  `protobuf:"varint,4,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -141,6 +200,27 @@ func (x *ListDeadlocksResponse) GetDeadlocks() []*v1.DeadlockReport {
 		return x.Deadlocks
 	}
 	return nil
+}
+
+func (x *ListDeadlocksResponse) GetTotalCount() int64 {
+	if x != nil {
+		return x.TotalCount
+	}
+	return 0
+}
+
+func (x *ListDeadlocksResponse) GetPage() int32 {
+	if x != nil {
+		return x.Page
+	}
+	return 0
+}
+
+func (x *ListDeadlocksResponse) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
 }
 
 type GetDeadlockRequest struct {
@@ -231,24 +311,369 @@ func (x *GetDeadlockResponse) GetDeadlock() *v1.DeadlockReport {
 	return nil
 }
 
+type DeadlockTimelineBucket struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Timestamp     *timestamp.Timestamp   `protobuf:"bytes,1,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	Pattern       string                 `protobuf:"bytes,2,opt,name=pattern,proto3" json:"pattern,omitempty"`
+	Count         int64                  `protobuf:"varint,3,opt,name=count,proto3" json:"count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeadlockTimelineBucket) Reset() {
+	*x = DeadlockTimelineBucket{}
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeadlockTimelineBucket) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeadlockTimelineBucket) ProtoMessage() {}
+
+func (x *DeadlockTimelineBucket) ProtoReflect() protoreflect.Message {
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeadlockTimelineBucket.ProtoReflect.Descriptor instead.
+func (*DeadlockTimelineBucket) Descriptor() ([]byte, []int) {
+	return file_database_monitoring_querier_v2_deadlock_api_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *DeadlockTimelineBucket) GetTimestamp() *timestamp.Timestamp {
+	if x != nil {
+		return x.Timestamp
+	}
+	return nil
+}
+
+func (x *DeadlockTimelineBucket) GetPattern() string {
+	if x != nil {
+		return x.Pattern
+	}
+	return ""
+}
+
+func (x *DeadlockTimelineBucket) GetCount() int64 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+type DeadlockVictimQueryStat struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	QueryHash     string                 `protobuf:"bytes,1,opt,name=query_hash,json=queryHash,proto3" json:"query_hash,omitempty"`
+	Database      string                 `protobuf:"bytes,2,opt,name=database,proto3" json:"database,omitempty"`
+	VictimCount   int64                  `protobuf:"varint,3,opt,name=victim_count,json=victimCount,proto3" json:"victim_count,omitempty"`
+	TotalCount    int64                  `protobuf:"varint,4,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeadlockVictimQueryStat) Reset() {
+	*x = DeadlockVictimQueryStat{}
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeadlockVictimQueryStat) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeadlockVictimQueryStat) ProtoMessage() {}
+
+func (x *DeadlockVictimQueryStat) ProtoReflect() protoreflect.Message {
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeadlockVictimQueryStat.ProtoReflect.Descriptor instead.
+func (*DeadlockVictimQueryStat) Descriptor() ([]byte, []int) {
+	return file_database_monitoring_querier_v2_deadlock_api_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *DeadlockVictimQueryStat) GetQueryHash() string {
+	if x != nil {
+		return x.QueryHash
+	}
+	return ""
+}
+
+func (x *DeadlockVictimQueryStat) GetDatabase() string {
+	if x != nil {
+		return x.Database
+	}
+	return ""
+}
+
+func (x *DeadlockVictimQueryStat) GetVictimCount() int64 {
+	if x != nil {
+		return x.VictimCount
+	}
+	return 0
+}
+
+func (x *DeadlockVictimQueryStat) GetTotalCount() int64 {
+	if x != nil {
+		return x.TotalCount
+	}
+	return 0
+}
+
+type GetDeadlocksSummaryRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Start         *timestamp.Timestamp   `protobuf:"bytes,1,opt,name=start,proto3" json:"start,omitempty"`
+	End           *timestamp.Timestamp   `protobuf:"bytes,2,opt,name=end,proto3" json:"end,omitempty"`
+	Host          string                 `protobuf:"bytes,3,opt,name=host,proto3" json:"host,omitempty"`
+	Databases     []string               `protobuf:"bytes,4,rep,name=databases,proto3" json:"databases,omitempty"`
+	Patterns      []string               `protobuf:"bytes,5,rep,name=patterns,proto3" json:"patterns,omitempty"`
+	QueryHash     string                 `protobuf:"bytes,6,opt,name=query_hash,json=queryHash,proto3" json:"query_hash,omitempty"`
+	Search        string                 `protobuf:"bytes,7,opt,name=search,proto3" json:"search,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetDeadlocksSummaryRequest) Reset() {
+	*x = GetDeadlocksSummaryRequest{}
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDeadlocksSummaryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDeadlocksSummaryRequest) ProtoMessage() {}
+
+func (x *GetDeadlocksSummaryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDeadlocksSummaryRequest.ProtoReflect.Descriptor instead.
+func (*GetDeadlocksSummaryRequest) Descriptor() ([]byte, []int) {
+	return file_database_monitoring_querier_v2_deadlock_api_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *GetDeadlocksSummaryRequest) GetStart() *timestamp.Timestamp {
+	if x != nil {
+		return x.Start
+	}
+	return nil
+}
+
+func (x *GetDeadlocksSummaryRequest) GetEnd() *timestamp.Timestamp {
+	if x != nil {
+		return x.End
+	}
+	return nil
+}
+
+func (x *GetDeadlocksSummaryRequest) GetHost() string {
+	if x != nil {
+		return x.Host
+	}
+	return ""
+}
+
+func (x *GetDeadlocksSummaryRequest) GetDatabases() []string {
+	if x != nil {
+		return x.Databases
+	}
+	return nil
+}
+
+func (x *GetDeadlocksSummaryRequest) GetPatterns() []string {
+	if x != nil {
+		return x.Patterns
+	}
+	return nil
+}
+
+func (x *GetDeadlocksSummaryRequest) GetQueryHash() string {
+	if x != nil {
+		return x.QueryHash
+	}
+	return ""
+}
+
+func (x *GetDeadlocksSummaryRequest) GetSearch() string {
+	if x != nil {
+		return x.Search
+	}
+	return ""
+}
+
+type GetDeadlocksSummaryResponse struct {
+	state              protoimpl.MessageState     `protogen:"open.v1"`
+	TotalCount         int64                      `protobuf:"varint,1,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
+	DistinctPatterns   int64                      `protobuf:"varint,2,opt,name=distinct_patterns,json=distinctPatterns,proto3" json:"distinct_patterns,omitempty"`
+	MaxWaitMs          int64                      `protobuf:"varint,3,opt,name=max_wait_ms,json=maxWaitMs,proto3" json:"max_wait_ms,omitempty"`
+	AvailableDatabases []string                   `protobuf:"bytes,4,rep,name=available_databases,json=availableDatabases,proto3" json:"available_databases,omitempty"`
+	Timeline           []*DeadlockTimelineBucket  `protobuf:"bytes,5,rep,name=timeline,proto3" json:"timeline,omitempty"`
+	TopVictimQueries   []*DeadlockVictimQueryStat `protobuf:"bytes,6,rep,name=top_victim_queries,json=topVictimQueries,proto3" json:"top_victim_queries,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *GetDeadlocksSummaryResponse) Reset() {
+	*x = GetDeadlocksSummaryResponse{}
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDeadlocksSummaryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDeadlocksSummaryResponse) ProtoMessage() {}
+
+func (x *GetDeadlocksSummaryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDeadlocksSummaryResponse.ProtoReflect.Descriptor instead.
+func (*GetDeadlocksSummaryResponse) Descriptor() ([]byte, []int) {
+	return file_database_monitoring_querier_v2_deadlock_api_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *GetDeadlocksSummaryResponse) GetTotalCount() int64 {
+	if x != nil {
+		return x.TotalCount
+	}
+	return 0
+}
+
+func (x *GetDeadlocksSummaryResponse) GetDistinctPatterns() int64 {
+	if x != nil {
+		return x.DistinctPatterns
+	}
+	return 0
+}
+
+func (x *GetDeadlocksSummaryResponse) GetMaxWaitMs() int64 {
+	if x != nil {
+		return x.MaxWaitMs
+	}
+	return 0
+}
+
+func (x *GetDeadlocksSummaryResponse) GetAvailableDatabases() []string {
+	if x != nil {
+		return x.AvailableDatabases
+	}
+	return nil
+}
+
+func (x *GetDeadlocksSummaryResponse) GetTimeline() []*DeadlockTimelineBucket {
+	if x != nil {
+		return x.Timeline
+	}
+	return nil
+}
+
+func (x *GetDeadlocksSummaryResponse) GetTopVictimQueries() []*DeadlockVictimQueryStat {
+	if x != nil {
+		return x.TopVictimQueries
+	}
+	return nil
+}
+
 var File_database_monitoring_querier_v2_deadlock_api_proto protoreflect.FileDescriptor
 
 const file_database_monitoring_querier_v2_deadlock_api_proto_rawDesc = "" +
 	"\n" +
-	"1database_monitoring/querier/v2/deadlock_api.proto\x12\x16database_monitoring.v2\x1a\x1fgoogle/protobuf/timestamp.proto\x1a%database_monitoring/v1/deadlock.proto\"\xc7\x01\n" +
+	"1database_monitoring/querier/v2/deadlock_api.proto\x12\x16database_monitoring.v2\x1a\x1fgoogle/protobuf/timestamp.proto\x1a%database_monitoring/v1/deadlock.proto\"\x83\x03\n" +
 	"\x14ListDeadlocksRequest\x120\n" +
 	"\x05start\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x05start\x12,\n" +
 	"\x03end\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x03end\x12\x12\n" +
 	"\x04host\x18\x03 \x01(\tR\x04host\x12\x1c\n" +
 	"\tdatabases\x18\x04 \x03(\tR\tdatabases\x12\x1d\n" +
 	"\n" +
-	"query_hash\x18\x05 \x01(\tR\tqueryHash\"]\n" +
+	"query_hash\x18\x05 \x01(\tR\tqueryHash\x12\x12\n" +
+	"\x04page\x18\x06 \x01(\x05R\x04page\x12\x1b\n" +
+	"\tpage_size\x18\a \x01(\x05R\bpageSize\x12\x1a\n" +
+	"\bpatterns\x18\b \x03(\tR\bpatterns\x12\x16\n" +
+	"\x06search\x18\t \x01(\tR\x06search\x12\x1b\n" +
+	"\tview_mode\x18\n" +
+	" \x01(\tR\bviewMode\x12\x1d\n" +
+	"\n" +
+	"sort_field\x18\v \x01(\tR\tsortField\x12\x19\n" +
+	"\bsort_dir\x18\f \x01(\tR\asortDir\"\xaf\x01\n" +
 	"\x15ListDeadlocksResponse\x12D\n" +
-	"\tdeadlocks\x18\x01 \x03(\v2&.database_monitoring.v1.DeadlockReportR\tdeadlocks\"$\n" +
+	"\tdeadlocks\x18\x01 \x03(\v2&.database_monitoring.v1.DeadlockReportR\tdeadlocks\x12\x1f\n" +
+	"\vtotal_count\x18\x02 \x01(\x03R\n" +
+	"totalCount\x12\x12\n" +
+	"\x04page\x18\x03 \x01(\x05R\x04page\x12\x1b\n" +
+	"\tpage_size\x18\x04 \x01(\x05R\bpageSize\"$\n" +
 	"\x12GetDeadlockRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"Y\n" +
 	"\x13GetDeadlockResponse\x12B\n" +
-	"\bdeadlock\x18\x01 \x01(\v2&.database_monitoring.v1.DeadlockReportR\bdeadlockBaZ_github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/querier/v2;querierv2b\x06proto3"
+	"\bdeadlock\x18\x01 \x01(\v2&.database_monitoring.v1.DeadlockReportR\bdeadlock\"\x82\x01\n" +
+	"\x16DeadlockTimelineBucket\x128\n" +
+	"\ttimestamp\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x18\n" +
+	"\apattern\x18\x02 \x01(\tR\apattern\x12\x14\n" +
+	"\x05count\x18\x03 \x01(\x03R\x05count\"\x98\x01\n" +
+	"\x17DeadlockVictimQueryStat\x12\x1d\n" +
+	"\n" +
+	"query_hash\x18\x01 \x01(\tR\tqueryHash\x12\x1a\n" +
+	"\bdatabase\x18\x02 \x01(\tR\bdatabase\x12!\n" +
+	"\fvictim_count\x18\x03 \x01(\x03R\vvictimCount\x12\x1f\n" +
+	"\vtotal_count\x18\x04 \x01(\x03R\n" +
+	"totalCount\"\x81\x02\n" +
+	"\x1aGetDeadlocksSummaryRequest\x120\n" +
+	"\x05start\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x05start\x12,\n" +
+	"\x03end\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x03end\x12\x12\n" +
+	"\x04host\x18\x03 \x01(\tR\x04host\x12\x1c\n" +
+	"\tdatabases\x18\x04 \x03(\tR\tdatabases\x12\x1a\n" +
+	"\bpatterns\x18\x05 \x03(\tR\bpatterns\x12\x1d\n" +
+	"\n" +
+	"query_hash\x18\x06 \x01(\tR\tqueryHash\x12\x16\n" +
+	"\x06search\x18\a \x01(\tR\x06search\"\xe7\x02\n" +
+	"\x1bGetDeadlocksSummaryResponse\x12\x1f\n" +
+	"\vtotal_count\x18\x01 \x01(\x03R\n" +
+	"totalCount\x12+\n" +
+	"\x11distinct_patterns\x18\x02 \x01(\x03R\x10distinctPatterns\x12\x1e\n" +
+	"\vmax_wait_ms\x18\x03 \x01(\x03R\tmaxWaitMs\x12/\n" +
+	"\x13available_databases\x18\x04 \x03(\tR\x12availableDatabases\x12J\n" +
+	"\btimeline\x18\x05 \x03(\v2..database_monitoring.v2.DeadlockTimelineBucketR\btimeline\x12]\n" +
+	"\x12top_victim_queries\x18\x06 \x03(\v2/.database_monitoring.v2.DeadlockVictimQueryStatR\x10topVictimQueriesBaZ_github.com/guilhermearpassos/database-monitoring/proto/database_monitoring/querier/v2;querierv2b\x06proto3"
 
 var (
 	file_database_monitoring_querier_v2_deadlock_api_proto_rawDescOnce sync.Once
@@ -262,25 +687,34 @@ func file_database_monitoring_querier_v2_deadlock_api_proto_rawDescGZIP() []byte
 	return file_database_monitoring_querier_v2_deadlock_api_proto_rawDescData
 }
 
-var file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_database_monitoring_querier_v2_deadlock_api_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_database_monitoring_querier_v2_deadlock_api_proto_goTypes = []any{
-	(*ListDeadlocksRequest)(nil),  // 0: database_monitoring.v2.ListDeadlocksRequest
-	(*ListDeadlocksResponse)(nil), // 1: database_monitoring.v2.ListDeadlocksResponse
-	(*GetDeadlockRequest)(nil),    // 2: database_monitoring.v2.GetDeadlockRequest
-	(*GetDeadlockResponse)(nil),   // 3: database_monitoring.v2.GetDeadlockResponse
-	(*timestamp.Timestamp)(nil),   // 4: google.protobuf.Timestamp
-	(*v1.DeadlockReport)(nil),     // 5: database_monitoring.v1.DeadlockReport
+	(*ListDeadlocksRequest)(nil),        // 0: database_monitoring.v2.ListDeadlocksRequest
+	(*ListDeadlocksResponse)(nil),       // 1: database_monitoring.v2.ListDeadlocksResponse
+	(*GetDeadlockRequest)(nil),          // 2: database_monitoring.v2.GetDeadlockRequest
+	(*GetDeadlockResponse)(nil),         // 3: database_monitoring.v2.GetDeadlockResponse
+	(*DeadlockTimelineBucket)(nil),      // 4: database_monitoring.v2.DeadlockTimelineBucket
+	(*DeadlockVictimQueryStat)(nil),     // 5: database_monitoring.v2.DeadlockVictimQueryStat
+	(*GetDeadlocksSummaryRequest)(nil),  // 6: database_monitoring.v2.GetDeadlocksSummaryRequest
+	(*GetDeadlocksSummaryResponse)(nil), // 7: database_monitoring.v2.GetDeadlocksSummaryResponse
+	(*timestamp.Timestamp)(nil),         // 8: google.protobuf.Timestamp
+	(*v1.DeadlockReport)(nil),           // 9: database_monitoring.v1.DeadlockReport
 }
 var file_database_monitoring_querier_v2_deadlock_api_proto_depIdxs = []int32{
-	4, // 0: database_monitoring.v2.ListDeadlocksRequest.start:type_name -> google.protobuf.Timestamp
-	4, // 1: database_monitoring.v2.ListDeadlocksRequest.end:type_name -> google.protobuf.Timestamp
-	5, // 2: database_monitoring.v2.ListDeadlocksResponse.deadlocks:type_name -> database_monitoring.v1.DeadlockReport
-	5, // 3: database_monitoring.v2.GetDeadlockResponse.deadlock:type_name -> database_monitoring.v1.DeadlockReport
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	8, // 0: database_monitoring.v2.ListDeadlocksRequest.start:type_name -> google.protobuf.Timestamp
+	8, // 1: database_monitoring.v2.ListDeadlocksRequest.end:type_name -> google.protobuf.Timestamp
+	9, // 2: database_monitoring.v2.ListDeadlocksResponse.deadlocks:type_name -> database_monitoring.v1.DeadlockReport
+	9, // 3: database_monitoring.v2.GetDeadlockResponse.deadlock:type_name -> database_monitoring.v1.DeadlockReport
+	8, // 4: database_monitoring.v2.DeadlockTimelineBucket.timestamp:type_name -> google.protobuf.Timestamp
+	8, // 5: database_monitoring.v2.GetDeadlocksSummaryRequest.start:type_name -> google.protobuf.Timestamp
+	8, // 6: database_monitoring.v2.GetDeadlocksSummaryRequest.end:type_name -> google.protobuf.Timestamp
+	4, // 7: database_monitoring.v2.GetDeadlocksSummaryResponse.timeline:type_name -> database_monitoring.v2.DeadlockTimelineBucket
+	5, // 8: database_monitoring.v2.GetDeadlocksSummaryResponse.top_victim_queries:type_name -> database_monitoring.v2.DeadlockVictimQueryStat
+	9, // [9:9] is the sub-list for method output_type
+	9, // [9:9] is the sub-list for method input_type
+	9, // [9:9] is the sub-list for extension type_name
+	9, // [9:9] is the sub-list for extension extendee
+	0, // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_database_monitoring_querier_v2_deadlock_api_proto_init() }
@@ -294,7 +728,7 @@ func file_database_monitoring_querier_v2_deadlock_api_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_database_monitoring_querier_v2_deadlock_api_proto_rawDesc), len(file_database_monitoring_querier_v2_deadlock_api_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
