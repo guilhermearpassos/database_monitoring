@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { FetchResponse, getBackendSrv, PluginPage } from '@grafana/runtime';
 import { Observable } from 'rxjs';
 import {
@@ -28,6 +28,7 @@ import { css } from '@emotion/css';
 import { BarChart3, FileSearch, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { MyGraph } from './graph';
 import { DetailsTabId, QueryDetailsComponent } from '../components/QueryDetails/Details';
+import { NavLinkButton } from '../components/NavLinkButton';
 import { SnapshotSummaryItem } from '../components/Snapshots/types';
 import { SnapshotSortField, SnapshotsTable, SortDirection } from '../components/Snapshots/SnapshotsTable';
 import {
@@ -171,7 +172,6 @@ function buildActivityDataFrame(
 
 const PageOne = () => {
   const styles = useStyles2(getStyles);
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const panelEventBus = useMemo(() => new EventBusSrv(), []);
 
@@ -418,30 +418,30 @@ const PageOne = () => {
         </div>
 
         <div className={styles.headerRight}>
-          <Button
+          <NavLinkButton
             variant="secondary"
             fill="outline"
-            onClick={() => navigate(`${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams)}`)}
+            to={`${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams)}`}
           >
             <FileSearch size={14} />
             <span style={{ marginLeft: 6 }}>Plan Analysis</span>
-          </Button>
-          <Button
+          </NavLinkButton>
+          <NavLinkButton
             variant="secondary"
             fill="outline"
-            onClick={() => navigate(`${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams)}`)}
+            to={`${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams)}`}
           >
             <BarChart3 size={14} />
             <span style={{ marginLeft: 6 }}>Query Metrics</span>
-          </Button>
-          <Button
+          </NavLinkButton>
+          <NavLinkButton
             variant="secondary"
             fill="outline"
-            onClick={() => navigate(`${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams)}`)}
+            to={`${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams)}`}
           >
             <ShieldAlert size={14} />
             <span style={{ marginLeft: 6 }}>Deadlocks</span>
-          </Button>
+          </NavLinkButton>
           <Combobox<number>
             width={20}
             options={AUTO_REFRESH_OPTIONS}
@@ -633,8 +633,8 @@ const PageOne = () => {
                   p.set('sampleId', sampleId);
                 })
               }
-              onOpenQueryMetrics={(queryHash) =>
-                navigate(`${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`)
+              getQueryMetricsUrl={(queryHash) =>
+                `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`
               }
             />
           </div>

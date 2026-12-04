@@ -6,6 +6,7 @@ import { Activity, BarChart3, Check, Copy, Download, FileSearch } from 'lucide-r
 import { DeadlockItem, DeadlockProcess, LOCK_MODE_DESCRIPTIONS } from './types';
 import { DeadlockGraph } from './DeadlockGraph';
 import { SqlQueryCard } from '../SqlQueryCard';
+import { NavLinkButton } from '../NavLinkButton';
 import { copyToClipboard, downloadTextFile } from '../../utils/sqlHelpers';
 
 type DrawerTabId = 'graph' | 'processes' | 'resources' | 'xml';
@@ -200,10 +201,10 @@ const getStyles = (theme: GrafanaTheme2) => ({
 
 export const DeadlockDrawer: React.FC<{
   deadlock: DeadlockItem;
-  onOpenSnapshotsAround: (timestampIso: string) => void;
-  onOpenPlanAnalysis: (database?: string, queryHash?: string) => void;
-  onOpenQueryMetrics: (database?: string, queryHash?: string) => void;
-}> = ({ deadlock, onOpenSnapshotsAround, onOpenPlanAnalysis, onOpenQueryMetrics }) => {
+  getSnapshotsAroundUrl: (timestampIso: string) => string;
+  getPlanAnalysisUrl: (database?: string, queryHash?: string) => string;
+  getQueryMetricsUrl: (database?: string, queryHash?: string) => string;
+}> = ({ deadlock, getSnapshotsAroundUrl, getPlanAnalysisUrl, getQueryMetricsUrl }) => {
   const styles = useStyles2(getStyles);
   const [activeTab, setActiveTab] = useState<DrawerTabId>('graph');
   const [copiedXml, setCopiedXml] = useState(false);
@@ -251,18 +252,18 @@ export const DeadlockDrawer: React.FC<{
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Button size="sm" variant="secondary" fill="outline" onClick={() => onOpenSnapshotsAround(deadlock.timestamp)}>
+          <NavLinkButton size="sm" variant="secondary" fill="outline" to={getSnapshotsAroundUrl(deadlock.timestamp)}>
             <Activity size={13} />
             <span style={{ marginLeft: 5 }}>Snapshots (±2m)</span>
-          </Button>
-          <Button size="sm" variant="secondary" fill="outline" onClick={() => onOpenPlanAnalysis(primaryDb)}>
+          </NavLinkButton>
+          <NavLinkButton size="sm" variant="secondary" fill="outline" to={getPlanAnalysisUrl(primaryDb)}>
             <FileSearch size={13} />
             <span style={{ marginLeft: 5 }}>Plan Analysis</span>
-          </Button>
-          <Button size="sm" variant="secondary" fill="outline" onClick={() => onOpenQueryMetrics(primaryDb)}>
+          </NavLinkButton>
+          <NavLinkButton size="sm" variant="secondary" fill="outline" to={getQueryMetricsUrl(primaryDb)}>
             <BarChart3 size={13} />
             <span style={{ marginLeft: 5 }}>Query Metrics</span>
-          </Button>
+          </NavLinkButton>
           <Button size="sm" variant="secondary" fill="outline" onClick={handleDownloadXdl}>
             <Download size={13} />
             <span style={{ marginLeft: 5 }}>Download .xdl</span>
@@ -315,18 +316,18 @@ export const DeadlockDrawer: React.FC<{
                 {(deadlock.processes ?? [])
                   .filter((p) => p.query_hash)
                   .map((p) => (
-                    <Button
+                    <NavLinkButton
                       key={p.id}
                       size="sm"
                       variant={p.is_victim ? 'destructive' : 'secondary'}
                       fill="outline"
-                      onClick={() => onOpenQueryMetrics(p.current_db_name || primaryDb, p.query_hash)}
+                      to={getQueryMetricsUrl(p.current_db_name || primaryDb, p.query_hash)}
                     >
                       <BarChart3 size={12} />
                       <span style={{ marginLeft: 5 }} className={styles.mono}>
                         SPID {p.spid} ({p.is_victim ? 'Victim' : 'Survivor'}): {p.query_hash}
                       </span>
-                    </Button>
+                    </NavLinkButton>
                   ))}
               </div>
             )}
@@ -361,24 +362,24 @@ export const DeadlockDrawer: React.FC<{
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                     {p.query_hash && (
                       <>
-                        <Button
+                        <NavLinkButton
                           size="sm"
                           variant="secondary"
                           fill="outline"
-                          onClick={() => onOpenQueryMetrics(p.current_db_name || primaryDb, p.query_hash)}
+                          to={getQueryMetricsUrl(p.current_db_name || primaryDb, p.query_hash)}
                         >
                           <BarChart3 size={12} />
                           <span style={{ marginLeft: 4 }}>Query Profile</span>
-                        </Button>
-                        <Button
+                        </NavLinkButton>
+                        <NavLinkButton
                           size="sm"
                           variant="secondary"
                           fill="outline"
-                          onClick={() => onOpenPlanAnalysis(p.current_db_name || primaryDb, p.query_hash)}
+                          to={getPlanAnalysisUrl(p.current_db_name || primaryDb, p.query_hash)}
                         >
                           <FileSearch size={12} />
                           <span style={{ marginLeft: 4 }}>Plan Analysis</span>
-                        </Button>
+                        </NavLinkButton>
                       </>
                     )}
                     <span className={`${styles.badge} ${p.is_victim ? styles.badgeError : styles.badgeInfo}`}>
@@ -454,17 +455,17 @@ export const DeadlockDrawer: React.FC<{
                             {f.sql_handle ? <span style={{ opacity: 0.7 }}> ({f.sql_handle})</span> : null}
                           </div>
                           {f.query_hash && (
-                            <Button
+                            <NavLinkButton
                               size="sm"
                               variant="secondary"
                               fill="text"
-                              onClick={() => onOpenQueryMetrics(p.current_db_name || primaryDb, f.query_hash)}
+                              to={getQueryMetricsUrl(p.current_db_name || primaryDb, f.query_hash)}
                             >
                               <BarChart3 size={11} />
                               <span style={{ marginLeft: 4 }} className={styles.mono}>
                                 {f.query_hash}
                               </span>
-                            </Button>
+                            </NavLinkButton>
                           )}
                         </div>
                       ))}

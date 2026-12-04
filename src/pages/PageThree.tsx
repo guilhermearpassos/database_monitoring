@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { FetchResponse, getBackendSrv, PluginPage } from '@grafana/runtime';
 import { Observable } from 'rxjs';
 import {
@@ -29,6 +29,7 @@ import {
 } from '../components/QueryMetrics/types';
 import { QueryMetricsTable } from '../components/QueryMetrics/QueryMetricsTable';
 import { QueryMetricDrawer } from '../components/QueryMetrics/QueryMetricDrawer';
+import { NavLinkButton } from '../components/NavLinkButton';
 import {
   applyTimeRangeToSearchParams,
   buildPreservedNavSearch,
@@ -139,7 +140,6 @@ const getStyles = (theme: GrafanaTheme2) => ({
 
 const PageThree = () => {
   const styles = useStyles2(getStyles);
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   // URL-synced state
@@ -484,37 +484,27 @@ const PageThree = () => {
     });
   };
 
-  const handleOpenPlanAnalysis = (item: QueryMetricItem) => {
-    navigate(
-      `${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams, {
-        q: item.query_hash,
-        db: item.database || null,
-      })}`
-    );
-  };
+  const getPlanAnalysisUrl = (item: QueryMetricItem) =>
+    `${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams, {
+      q: item.query_hash,
+      db: item.database || null,
+    })}`;
 
-  const handleOpenSnapshots = () => {
-    navigate(`${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams)}`);
-  };
+  const getSnapshotsUrl = () =>
+    `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams)}`;
 
-  const handleOpenSnapshotSample = (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') => {
-    navigate(
-      `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
-        snapId,
-        sampleId,
-        tab: tab && tab !== 'overview' ? tab : null,
-      })}`
-    );
-  };
+  const getSnapshotSampleUrl = (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') =>
+    `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
+      snapId,
+      sampleId,
+      tab: tab && tab !== 'overview' ? tab : null,
+    })}`;
 
-  const handleOpenDeadlocks = (queryHash: string, deadlockId?: string) => {
-    navigate(
-      `${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams, {
-        queryHash: deadlockId ? null : queryHash || null,
-        deadlockId: deadlockId || null,
-      })}`
-    );
-  };
+  const getDeadlocksUrl = (queryHash: string, deadlockId?: string) =>
+    `${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams, {
+      queryHash: deadlockId ? null : queryHash || null,
+      deadlockId: deadlockId || null,
+    })}`;
 
   const hasActiveFilters =
     selectedDatabases.length > 0 ||
@@ -535,30 +525,30 @@ const PageThree = () => {
         </div>
 
         <div className={styles.headerRight}>
-          <Button
+          <NavLinkButton
             variant="secondary"
             fill="outline"
-            onClick={() => navigate(`${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams)}`)}
+            to={`${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams)}`}
           >
             <Activity size={14} />
             <span style={{ marginLeft: 6 }}>Snapshots</span>
-          </Button>
-          <Button
+          </NavLinkButton>
+          <NavLinkButton
             variant="secondary"
             fill="outline"
-            onClick={() => navigate(`${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams)}`)}
+            to={`${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams)}`}
           >
             <FileSearch size={14} />
             <span style={{ marginLeft: 6 }}>Plan Analysis</span>
-          </Button>
-          <Button
+          </NavLinkButton>
+          <NavLinkButton
             variant="secondary"
             fill="outline"
-            onClick={() => navigate(`${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams)}`)}
+            to={`${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams)}`}
           >
             <ShieldAlert size={14} />
             <span style={{ marginLeft: 6 }}>Deadlocks</span>
-          </Button>
+          </NavLinkButton>
           <Button variant="secondary" fill="outline" onClick={handleRefresh} disabled={loading}>
             <RefreshCw size={14} />
           </Button>
@@ -731,8 +721,8 @@ const PageThree = () => {
                 setOptionalParam(p, 'queryDb', item.database || null);
               })
             }
-            onOpenPlanAnalysis={handleOpenPlanAnalysis}
-            onOpenSnapshots={handleOpenSnapshots}
+            getPlanAnalysisUrl={getPlanAnalysisUrl}
+            getSnapshotsUrl={getSnapshotsUrl}
           />
         </>
       )}
@@ -756,10 +746,10 @@ const PageThree = () => {
               metricLoading={metricSummaryLoading}
               server={selectedServer}
               timeRange={timeRange}
-              onOpenPlanAnalysis={handleOpenPlanAnalysis}
-              onOpenSnapshots={handleOpenSnapshots}
-              onOpenSnapshotSample={handleOpenSnapshotSample}
-              onOpenDeadlocks={handleOpenDeadlocks}
+              getPlanAnalysisUrl={getPlanAnalysisUrl}
+              getSnapshotsUrl={getSnapshotsUrl}
+              getSnapshotSampleUrl={getSnapshotSampleUrl}
+              getDeadlocksUrl={getDeadlocksUrl}
             />
           </div>
         </Drawer>

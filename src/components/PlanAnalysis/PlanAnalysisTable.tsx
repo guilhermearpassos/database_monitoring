@@ -6,6 +6,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, BarChart3, Check, Copy, Download, Exte
 import { PlanAnalysisItem } from './types';
 import { buildMissingIndexDDL, copyToClipboard, downloadTextFile, getIssueTagMeta } from '../../utils/sqlHelpers';
 import { TempoTraceLink } from '../TempoTraceLink';
+import { NavLinkButton } from '../NavLinkButton';
 
 export type PlanSortField = 'related_lock_count' | 'occurrences' | 'issue_count' | 'max_impact' | 'last_snap_time' | 'database';
 export type SortDirection = 'asc' | 'desc';
@@ -194,10 +195,10 @@ export const PlanAnalysisTable: React.FC<{
   sortDir: SortDirection;
   onSortChange: (field: PlanSortField) => void;
   onSelectPlan: (item: PlanAnalysisItem) => void;
-  onOpenSnapshot: (snapId: string, sampleId: string) => void;
-  onOpenQueryMetrics?: (queryHash: string) => void;
+  getSnapshotUrl: (snapId: string, sampleId: string) => string;
+  getQueryMetricsUrl?: (queryHash: string) => string;
   timeRange: TimeRange;
-}> = ({ plans, sortField, sortDir, onSortChange, onSelectPlan, onOpenSnapshot, onOpenQueryMetrics, timeRange }) => {
+}> = ({ plans, sortField, sortDir, onSortChange, onSelectPlan, getSnapshotUrl, getQueryMetricsUrl, timeRange }) => {
   const styles = useStyles2(getStyles);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -443,27 +444,27 @@ export const PlanAnalysisTable: React.FC<{
                         </Tooltip>
                       )}
                       {item.trace_id && <TempoTraceLink traceId={item.trace_id} timeRange={timeRange} compact />}
-                      {onOpenQueryMetrics && item.query_hash && (
+                      {getQueryMetricsUrl && item.query_hash && (
                         <Tooltip content="Open Query Metrics & execution history for this query">
-                          <Button
+                          <NavLinkButton
                             size="sm"
                             variant="secondary"
                             fill="outline"
-                            onClick={() => onOpenQueryMetrics(item.query_hash)}
+                            to={getQueryMetricsUrl(item.query_hash)}
                           >
                             <BarChart3 size={12} />
-                          </Button>
+                          </NavLinkButton>
                         </Tooltip>
                       )}
                       <Tooltip content="Open this sample inside its Snapshot view">
-                        <Button
+                        <NavLinkButton
                           size="sm"
                           variant="secondary"
                           fill="outline"
-                          onClick={() => onOpenSnapshot(item.snap_id, item.sample_id)}
+                          to={getSnapshotUrl(item.snap_id, item.sample_id)}
                         >
                           <ExternalLink size={12} />
-                        </Button>
+                        </NavLinkButton>
                       </Tooltip>
                     </div>
                   </td>

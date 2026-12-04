@@ -18,6 +18,7 @@ import { QueryPlansPanel } from './QueryPlansPanel';
 import { QuerySamplesPanel } from './QuerySamplesPanel';
 import { copyToClipboard, formatDurationMs } from '../../utils/sqlHelpers';
 import { SqlQueryCard } from '../SqlQueryCard';
+import { NavLinkButton } from '../NavLinkButton';
 import { extractErrorMessage, resolveTimeRange } from '../../utils/urlState';
 
 type ProfileTab = 'plans' | 'waits' | 'samples' | 'deadlocks' | 'details';
@@ -120,10 +121,10 @@ export const QueryMetricDrawer: React.FC<{
   metricLoading?: boolean;
   server: string;
   timeRange: TimeRange;
-  onOpenPlanAnalysis: (item: QueryMetricItem) => void;
-  onOpenSnapshots: (item: QueryMetricItem) => void;
-  onOpenSnapshotSample?: (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') => void;
-  onOpenDeadlocks?: (queryHash: string, deadlockId?: string) => void;
+  getPlanAnalysisUrl: (item: QueryMetricItem) => string;
+  getSnapshotsUrl: (item: QueryMetricItem) => string;
+  getSnapshotSampleUrl?: (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') => string;
+  getDeadlocksUrl?: (queryHash: string, deadlockId?: string) => string;
 }> = ({
   metric,
   queryHash,
@@ -131,10 +132,10 @@ export const QueryMetricDrawer: React.FC<{
   metricLoading = false,
   server,
   timeRange,
-  onOpenPlanAnalysis,
-  onOpenSnapshots,
-  onOpenSnapshotSample,
-  onOpenDeadlocks,
+  getPlanAnalysisUrl,
+  getSnapshotsUrl,
+  getSnapshotSampleUrl,
+  getDeadlocksUrl,
 }) => {
   const styles = useStyles2(getStyles);
   const [activeTab, setActiveTab] = useState<ProfileTab>('details');
@@ -361,14 +362,14 @@ export const QueryMetricDrawer: React.FC<{
     <div>
       <div className={styles.headerActions}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <Button size="sm" variant="secondary" fill="outline" onClick={() => onOpenPlanAnalysis(navMetric)}>
+          <NavLinkButton size="sm" variant="secondary" fill="outline" to={getPlanAnalysisUrl(navMetric)}>
             <FileSearch size={13} />
             <span style={{ marginLeft: 6 }}>View in Plan Analysis</span>
-          </Button>
-          <Button size="sm" variant="secondary" fill="outline" onClick={() => onOpenSnapshots(navMetric)}>
+          </NavLinkButton>
+          <NavLinkButton size="sm" variant="secondary" fill="outline" to={getSnapshotsUrl(navMetric)}>
             <Activity size={13} />
             <span style={{ marginLeft: 6 }}>View Snapshots</span>
-          </Button>
+          </NavLinkButton>
         </div>
         {resolvedQueryHash && (
           <div className={styles.hashBadge}>
@@ -566,7 +567,7 @@ export const QueryMetricDrawer: React.FC<{
             shapes={shapes}
             filterPlanHandle={samplePlanFilter}
             onFilterPlanHandle={setSamplePlanFilter}
-            onOpenSnapshotSample={onOpenSnapshotSample}
+            getSnapshotSampleUrl={getSnapshotSampleUrl}
           />
         )}
 
@@ -597,16 +598,16 @@ export const QueryMetricDrawer: React.FC<{
                   <strong style={{ fontSize: 13 }}>
                     Deadlocks Involving This Query ({queryDeadlocks.length})
                   </strong>
-                  {onOpenDeadlocks && (
-                    <Button
+                  {getDeadlocksUrl && (
+                    <NavLinkButton
                       size="sm"
                       variant="secondary"
                       fill="outline"
-                      onClick={() => onOpenDeadlocks(resolvedQueryHash)}
+                      to={getDeadlocksUrl(resolvedQueryHash)}
                     >
                       <ShieldAlert size={12} />
                       <span style={{ marginLeft: 5 }}>Filter in Deadlocks Explorer</span>
-                    </Button>
+                    </NavLinkButton>
                   )}
                 </div>
                 <table className={styles.dlTable}>
@@ -617,7 +618,7 @@ export const QueryMetricDrawer: React.FC<{
                       <th>Pattern</th>
                       <th>Contested Objects</th>
                       <th style={{ textAlign: 'right' }}>Max Wait</th>
-                      {onOpenDeadlocks && <th>Graph</th>}
+                      {getDeadlocksUrl && <th>Graph</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -658,17 +659,17 @@ export const QueryMetricDrawer: React.FC<{
                           <td className={styles.metaValue} style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                             {formatDurationMs(dl.max_wait_ms)}
                           </td>
-                          {onOpenDeadlocks && (
+                          {getDeadlocksUrl && (
                             <td style={{ whiteSpace: 'nowrap' }}>
-                              <Button
+                              <NavLinkButton
                                 size="sm"
                                 variant="secondary"
                                 fill="outline"
-                                onClick={() => onOpenDeadlocks(resolvedQueryHash, dl.id)}
+                                to={getDeadlocksUrl(resolvedQueryHash, dl.id)}
                               >
                                 <ExternalLink size={12} />
                                 <span style={{ marginLeft: 5 }}>View Graph</span>
-                              </Button>
+                              </NavLinkButton>
                             </td>
                           )}
                         </tr>

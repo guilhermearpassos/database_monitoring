@@ -26,6 +26,7 @@ import { PLAN_SHAPE_COLORS, QueryMetricsSeriesPoint } from './types';
 import { MyGraph } from '../../pages/graph';
 import { formatDurationMs } from '../../utils/sqlHelpers';
 import { extractErrorMessage, resolveTimeRange } from '../../utils/urlState';
+import { NavLinkButton } from '../NavLinkButton';
 
 export type HistoryChartMetric =
   | 'execution_count'
@@ -319,7 +320,7 @@ export const QueryHistoryChart: React.FC<{
   planColors?: Record<string, string>;
   planLabels?: Record<string, string>;
   showThroughputStrip?: boolean;
-  onOpenQueryMetrics?: (queryHash: string) => void;
+  getQueryMetricsUrl?: (queryHash: string) => string;
 }> = ({
   server,
   queryHash,
@@ -331,7 +332,7 @@ export const QueryHistoryChart: React.FC<{
   planColors,
   planLabels,
   showThroughputStrip = false,
-  onOpenQueryMetrics,
+  getQueryMetricsUrl,
 }) => {
   const styles = useStyles2(getStyles);
   const eventBus = useMemo(() => new EventBusSrv(), []);
@@ -482,11 +483,11 @@ export const QueryHistoryChart: React.FC<{
           </Button>
         </div>
 
-        {onOpenQueryMetrics && queryHash && (
-          <Button size="sm" variant="secondary" fill="outline" onClick={() => onOpenQueryMetrics(queryHash)}>
+        {getQueryMetricsUrl && queryHash && (
+          <NavLinkButton size="sm" variant="secondary" fill="outline" to={getQueryMetricsUrl(queryHash)}>
             <BarChart3 size={13} />
             <span style={{ marginLeft: 6 }}>Open in Query Metrics</span>
-          </Button>
+          </NavLinkButton>
         )}
       </div>
 

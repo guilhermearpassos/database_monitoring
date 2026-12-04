@@ -18,6 +18,7 @@ import {
   QueryMetricsSortField,
   SortDirection,
 } from './types';
+import { NavLinkButton } from '../NavLinkButton';
 import { downloadTextFile, formatDurationMs } from '../../utils/sqlHelpers';
 
 function escapeCSVCell(value: unknown): string {
@@ -239,8 +240,8 @@ export const QueryMetricsTable: React.FC<{
   sortDir: SortDirection;
   onSortChange: (field: QueryMetricsSortField) => void;
   onSelectMetric: (item: QueryMetricItem) => void;
-  onOpenPlanAnalysis: (item: QueryMetricItem) => void;
-  onOpenSnapshots: (item: QueryMetricItem) => void;
+  getPlanAnalysisUrl: (item: QueryMetricItem) => string;
+  getSnapshotsUrl: (item: QueryMetricItem) => string;
 }> = ({
   metrics,
   aggMode,
@@ -249,8 +250,8 @@ export const QueryMetricsTable: React.FC<{
   sortDir,
   onSortChange,
   onSelectMetric,
-  onOpenPlanAnalysis,
-  onOpenSnapshots,
+  getPlanAnalysisUrl,
+  getSnapshotsUrl,
 }) => {
   const styles = useStyles2(getStyles);
   const [page, setPage] = useState(1);
@@ -566,14 +567,14 @@ export const QueryMetricsTable: React.FC<{
                 <td>
                   <div className={styles.actionsCell} onClick={(e) => e.stopPropagation()}>
                     <Tooltip content="Search matching plans in Plan Analysis">
-                      <Button size="sm" variant="secondary" fill="outline" onClick={() => onOpenPlanAnalysis(item)}>
+                      <NavLinkButton size="sm" variant="secondary" fill="outline" to={getPlanAnalysisUrl(item)}>
                         <FileSearch size={13} />
-                      </Button>
+                      </NavLinkButton>
                     </Tooltip>
                     <Tooltip content="Open Snapshots for this time window">
-                      <Button size="sm" variant="secondary" fill="outline" onClick={() => onOpenSnapshots(item)}>
+                      <NavLinkButton size="sm" variant="secondary" fill="outline" to={getSnapshotsUrl(item)}>
                         <Activity size={13} />
-                      </Button>
+                      </NavLinkButton>
                     </Tooltip>
                   </div>
                 </td>

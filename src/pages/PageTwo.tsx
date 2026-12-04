@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { FetchResponse, getBackendSrv, PluginPage } from '@grafana/runtime';
 import { Observable } from 'rxjs';
 import {
@@ -19,6 +19,7 @@ import { GrafanaTheme2, TimeRange } from '@grafana/data';
 import { css } from '@emotion/css';
 import { Activity, BarChart3, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
 import { QueryDetailsComponent } from '../components/QueryDetails/Details';
+import { NavLinkButton } from '../components/NavLinkButton';
 import { PlanAnalysisItem, PlanAnalysisResponse } from '../components/PlanAnalysis/types';
 import { PlanAnalysisTable, PlanSortField, SortDirection } from '../components/PlanAnalysis/PlanAnalysisTable';
 import {
@@ -132,7 +133,6 @@ const getStyles = (theme: GrafanaTheme2) => ({
 
 const PageTwo = () => {
   const styles = useStyles2(getStyles);
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   // URL-derived state
@@ -404,30 +404,30 @@ const PageTwo = () => {
         </div>
 
         <div className={styles.headerRight}>
-          <Button
+          <NavLinkButton
             variant="secondary"
             fill="outline"
-            onClick={() => navigate(`${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams)}`)}
+            to={`${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams)}`}
           >
             <Activity size={14} />
             <span style={{ marginLeft: 6 }}>Snapshots View</span>
-          </Button>
-          <Button
+          </NavLinkButton>
+          <NavLinkButton
             variant="secondary"
             fill="outline"
-            onClick={() => navigate(`${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams)}`)}
+            to={`${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams)}`}
           >
             <BarChart3 size={14} />
             <span style={{ marginLeft: 6 }}>Query Metrics</span>
-          </Button>
-          <Button
+          </NavLinkButton>
+          <NavLinkButton
             variant="secondary"
             fill="outline"
-            onClick={() => navigate(`${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams)}`)}
+            to={`${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams)}`}
           >
             <ShieldAlert size={14} />
             <span style={{ marginLeft: 6 }}>Deadlocks</span>
-          </Button>
+          </NavLinkButton>
           <Button variant="secondary" fill="outline" onClick={handleRefresh} disabled={loading}>
             <RefreshCw size={14} />
           </Button>
@@ -583,16 +583,14 @@ const PageTwo = () => {
                 p.set('sampleId', item.sample_id);
               })
             }
-            onOpenSnapshot={(snapId, sampleId) =>
-              navigate(
-                `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
-                  snapId,
-                  sampleId,
-                })}`
-              )
+            getSnapshotUrl={(snapId, sampleId) =>
+              `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
+                snapId,
+                sampleId,
+              })}`
             }
-            onOpenQueryMetrics={(queryHash) =>
-              navigate(`${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`)
+            getQueryMetricsUrl={(queryHash) =>
+              `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`
             }
             timeRange={timeRange}
           />
@@ -623,11 +621,11 @@ const PageTwo = () => {
                   p.set('sampleId', sampleId);
                 })
               }
-              onOpenSnapshot={(snapId) =>
-                navigate(`${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, { snapId })}`)
+              getSnapshotUrl={(snapId) =>
+                `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, { snapId })}`
               }
-              onOpenQueryMetrics={(queryHash) =>
-                navigate(`${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`)
+              getQueryMetricsUrl={(queryHash) =>
+                `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`
               }
             />
           </div>

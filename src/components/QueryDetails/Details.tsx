@@ -20,6 +20,7 @@ import { QueryDetails } from './types';
 import { TempoTraceLink } from '../TempoTraceLink';
 import { QueryHistoryChart } from '../QueryMetrics/QueryHistoryChart';
 import { SqlQueryCard } from '../SqlQueryCard';
+import { NavLinkButton } from '../NavLinkButton';
 import { extractErrorMessage } from '../../utils/urlState';
 
 export type DetailsTabId = 'overview' | 'plan' | 'blocking' | 'history';
@@ -79,8 +80,8 @@ export const QueryDetailsComponent: React.FC<{
   server: string;
   initialTab?: DetailsTabId;
   onSelectSample?: (snapId: string, sampleId: string) => void;
-  onOpenSnapshot?: (snapId: string) => void;
-  onOpenQueryMetrics?: (queryHash: string) => void;
+  getSnapshotUrl?: (snapId: string) => string;
+  getQueryMetricsUrl?: (queryHash: string) => string;
 }> = ({
   sampleID,
   snapID,
@@ -88,8 +89,8 @@ export const QueryDetailsComponent: React.FC<{
   server,
   initialTab = 'overview',
   onSelectSample,
-  onOpenSnapshot,
-  onOpenQueryMetrics,
+  getSnapshotUrl,
+  getQueryMetricsUrl,
 }) => {
   const styles = useStyles2(getDrawerStyles);
 
@@ -237,11 +238,11 @@ export const QueryDetailsComponent: React.FC<{
           {sample?.trace_id && <TempoTraceLink traceId={sample.trace_id} timeRange={timeRange} />}
         </div>
         <div className={styles.headerActions}>
-          {onOpenSnapshot && activeTarget.snapId && (
-            <Button size="sm" variant="secondary" fill="outline" onClick={() => onOpenSnapshot(activeTarget.snapId)}>
+          {getSnapshotUrl && activeTarget.snapId && (
+            <NavLinkButton size="sm" variant="secondary" fill="outline" to={getSnapshotUrl(activeTarget.snapId)}>
               <ExternalLink size={13} />
               <span style={{ marginLeft: 4 }}>Open Snapshot</span>
-            </Button>
+            </NavLinkButton>
           )}
           <Button size="sm" variant="secondary" fill="outline" onClick={fetchDetails} disabled={detailsLoading}>
             <RefreshCw size={13} />
@@ -416,7 +417,7 @@ export const QueryDetailsComponent: React.FC<{
                       timeRange={timeRange}
                       initialMetric="execution_count"
                       height={260}
-                      onOpenQueryMetrics={onOpenQueryMetrics}
+                      getQueryMetricsUrl={getQueryMetricsUrl}
                     />
                   ) : (
                     <Alert title="No Query Hash" severity="info">

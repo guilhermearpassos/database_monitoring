@@ -6,6 +6,7 @@ import { Alert, Button, LoadingPlaceholder, Tooltip, useStyles2 } from '@grafana
 import { ExternalLink } from 'lucide-react';
 import { Observable } from 'rxjs';
 import { TempoTraceLink } from '../TempoTraceLink';
+import { NavLinkButton } from '../NavLinkButton';
 import { QueryPlanShapeGroup, QuerySamplesByHashResponse } from './types';
 import { formatDurationMs } from '../../utils/sqlHelpers';
 import { extractErrorMessage, resolveTimeRange } from '../../utils/urlState';
@@ -122,7 +123,7 @@ export const QuerySamplesPanel: React.FC<{
   shapes: QueryPlanShapeGroup[];
   filterPlanHandle: string;
   onFilterPlanHandle: (handle: string) => void;
-  onOpenSnapshotSample?: (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') => void;
+  getSnapshotSampleUrl?: (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') => string;
 }> = ({
   server,
   queryHash,
@@ -131,7 +132,7 @@ export const QuerySamplesPanel: React.FC<{
   shapes,
   filterPlanHandle,
   onFilterPlanHandle,
-  onOpenSnapshotSample,
+  getSnapshotSampleUrl,
 }) => {
   const styles = useStyles2(getStyles);
   const resolved = useMemo(() => resolveTimeRange(timeRange), [timeRange]);
@@ -416,7 +417,7 @@ export const QuerySamplesPanel: React.FC<{
               <th className={styles.num}>Elapsed</th>
               <th>Caller</th>
               <th>Tempo Trace</th>
-              {onOpenSnapshotSample && <th>Snapshot</th>}
+              {getSnapshotSampleUrl && <th>Snapshot</th>}
             </tr>
           </thead>
           <tbody>
@@ -453,20 +454,18 @@ export const QuerySamplesPanel: React.FC<{
                   <td className={styles.num}>{formatDurationMs(s.elapsed_ms)}</td>
                   <td className={styles.mono}>{s.program_name || s.host_name || '—'}</td>
                   <td>{s.trace_id ? <TempoTraceLink traceId={s.trace_id} /> : '—'}</td>
-                  {onOpenSnapshotSample && (
+                  {getSnapshotSampleUrl && (
                     <td style={{ whiteSpace: 'nowrap' }}>
                       {s.snap_id && s.sample_id ? (
-                        <Button
+                        <NavLinkButton
                           size="sm"
                           variant={hasBlocking ? 'destructive' : 'secondary'}
                           fill="outline"
-                          onClick={() =>
-                            onOpenSnapshotSample(s.snap_id, s.sample_id, hasBlocking ? 'blocking' : 'overview')
-                          }
+                          to={getSnapshotSampleUrl(s.snap_id, s.sample_id, hasBlocking ? 'blocking' : 'overview')}
                         >
                           <ExternalLink size={12} />
                           <span style={{ marginLeft: 5 }}>{hasBlocking ? 'Blocking Chain' : 'Open Snapshot'}</span>
-                        </Button>
+                        </NavLinkButton>
                       ) : (
                         '—'
                       )}
