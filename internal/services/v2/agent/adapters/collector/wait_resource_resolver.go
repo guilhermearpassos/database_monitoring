@@ -12,6 +12,7 @@ import (
 
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain"
 	"github.com/jmoiron/sqlx"
+	mssql "github.com/microsoft/go-mssqldb"
 )
 
 // ParsedWaitResource represents a structured SQL Server dm_exec_requests.wait_resource value.
@@ -302,14 +303,17 @@ OPTION (MAXDOP 1)`, qDB, qDB, qDB), dbID, fileID, pageID)
 	return schema, table, index, err
 }
 
-// WaitResourceResolver caches sys.databases (id -> name) and resolved table/index lock
-// targets in memory (no expiration; locked objects are typically a small set of repeat offenders).
+// WaitResourceResolver caches sys.databases (id -> name), resolved table/index lock
+// targets, and databases where metadata lookups failed due to missing permissions
+// (all without expiration; locked objects are typically a small set of repeat offenders
+// and login permissions do not change at runtime).
 type WaitResourceResolver struct {
 	lookup lockMetadataLookup
 
 	mu            sync.RWMutex
 	dbCache       map[int]string
 	resourceCache map[string]ResolvedLockTarget
+	deniedDBs     map[string]struct{}
 }
 
 func NewWaitResourceResolver(lookup lockMetadataLookup) *WaitResourceResolver {
@@ -317,6 +321,7 @@ func NewWaitResourceResolver(lookup lockMetadataLookup) *WaitResourceResolver {
 		lookup:        lookup,
 		dbCache:       make(map[int]string),
 		resourceCache: make(map[string]ResolvedLockTarget),
+		deniedDBs:     make(map[string]struct{}),
 	}
 }
 
@@ -409,11 +414,22 @@ func (r *WaitResourceResolver) Resolve(ctx context.Context, rawWaitResource stri
 		}, nil
 	}
 
+	deniedKey := strings.ToLower(dbName)
+
 	r.mu.RLock()
 	if cached, hit := r.resourceCache[cacheKey]; hit {
 		r.mu.RUnlock()
 		cached.ResourceType = parsed.ResourceType
 		return cached, nil
+	}
+	if deniedKey != "" {
+		if _, denied := r.deniedDBs[deniedKey]; denied {
+			r.mu.RUnlock()
+			return ResolvedLockTarget{
+				Database:     dbName,
+				ResourceType: parsed.ResourceType,
+			}, nil
+		}
 	}
 	r.mu.RUnlock()
 
@@ -444,6 +460,25 @@ func (r *WaitResourceResolver) Resolve(ctx context.Context, rawWaitResource stri
 				ResourceType: parsed.ResourceType,
 			}, nil
 		}
+		if isPermissionError(err) {
+			r.mu.Lock()
+			if r.deniedDBs == nil {
+				r.deniedDBs = make(map[string]struct{})
+			}
+			_, alreadyDenied := r.deniedDBs[deniedKey]
+			r.deniedDBs[deniedKey] = struct{}{}
+			r.mu.Unlock()
+			if !alreadyDenied {
+				slog.WarnContext(ctx, "disabling lock target resolution for database due to missing permissions",
+					"database", dbName,
+					"error", err,
+				)
+			}
+			return ResolvedLockTarget{
+				Database:     dbName,
+				ResourceType: parsed.ResourceType,
+			}, nil
+		}
 		return ResolvedLockTarget{
 			Database:     dbName,
 			ResourceType: parsed.ResourceType,
@@ -465,6 +500,57 @@ func (r *WaitResourceResolver) Resolve(ctx context.Context, rawWaitResource stri
 		r.mu.Unlock()
 	}
 	return target, nil
+}
+
+func isSQLPermissionErrorNumber(num int32) bool {
+	switch num {
+	case 229, // The %ls permission was denied on the object '%.*ls', database '%.*ls', schema '%.*ls'.
+		230,   // The %ls permission was denied on the column '%.*ls' of the object '%.*ls', database '%.*ls', schema '%.*ls'.
+		262,   // %ls permission denied in database '%.*ls'.
+		297,   // The user does not have permission to perform this action.
+		300,   // %ls permission was denied on object '%.*ls', database '%.*ls'.
+		916,   // The server principal "%.*ls" is not able to access the database "%.*ls" under the current security context.
+		15247: // User does not have permission to perform this action.
+		return true
+	default:
+		return false
+	}
+}
+
+func isPermissionError(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	var sqlErr mssql.Error
+	if errors.As(err, &sqlErr) {
+		if isSQLPermissionErrorNumber(sqlErr.Number) {
+			return true
+		}
+		for _, sub := range sqlErr.All {
+			if isSQLPermissionErrorNumber(sub.Number) {
+				return true
+			}
+		}
+	}
+
+	var sqlErrPtr *mssql.Error
+	if errors.As(err, &sqlErrPtr) && sqlErrPtr != nil {
+		if isSQLPermissionErrorNumber(sqlErrPtr.Number) {
+			return true
+		}
+		for _, sub := range sqlErrPtr.All {
+			if isSQLPermissionErrorNumber(sub.Number) {
+				return true
+			}
+		}
+	}
+
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "is not able to access the database") ||
+		strings.Contains(msg, "permission was denied") ||
+		strings.Contains(msg, "permission denied") ||
+		strings.Contains(msg, "does not have permission")
 }
 
 func formatTableName(schema, table string) string {

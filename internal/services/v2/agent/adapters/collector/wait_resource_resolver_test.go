@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/guilhermearpassos/database-monitoring/internal/services/common_domain"
+	mssql "github.com/microsoft/go-mssqldb"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -352,6 +354,192 @@ func TestWaitResourceResolver_TransientErrorNotCached(t *testing.T) {
 	}
 	if fake.hobtCalls != 2 {
 		t.Fatalf("LookupByHoBT calls = %d, want 2 (1 failed + 1 succeeded/cached)", fake.hobtCalls)
+	}
+}
+
+func TestIsPermissionError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "sql.ErrNoRows", err: sql.ErrNoRows, want: false},
+		{name: "lock timeout string", err: errors.New("lock timeout"), want: false},
+		{name: "context deadline", err: context.DeadlineExceeded, want: false},
+		{name: "mssql lock timeout 1222", err: mssql.Error{Number: 1222, Message: "Lock request time out period exceeded."}, want: false},
+		{name: "mssql deadlock 1205", err: mssql.Error{Number: 1205, Message: "Transaction was deadlocked."}, want: false},
+		{name: "mssql offline db 942", err: mssql.Error{Number: 942, Message: "Database 'OrdersDB' cannot be opened because it is offline."}, want: false},
+		{name: "mssql invalid object 208", err: mssql.Error{Number: 208, Message: "Invalid object name 'sys.dm_db_page_info'."}, want: false},
+
+		{name: "mssql 916 server principal cannot access db", err: mssql.Error{Number: 916, Message: `The server principal "sqlsights" is not able to access the database "OrdersDB" under the current security context.`}, want: true},
+		{name: "mssql 916 localized message", err: mssql.Error{Number: 916, Message: "O principal do servidor nao pode acessar o banco de dados."}, want: true},
+		{name: "mssql 229 select denied", err: mssql.Error{Number: 229, Message: "The SELECT permission was denied on the object 'objects', database 'OrdersDB', schema 'sys'."}, want: true},
+		{name: "mssql 230 column denied", err: mssql.Error{Number: 230, Message: "The SELECT permission was denied on the column 'name'."}, want: true},
+		{name: "mssql 262 db permission denied", err: mssql.Error{Number: 262, Message: "VIEW DATABASE STATE permission denied in database 'OrdersDB'."}, want: true},
+		{name: "mssql 297 action permission", err: mssql.Error{Number: 297, Message: "The user does not have permission to perform this action."}, want: true},
+		{name: "mssql 300 view definition denied", err: mssql.Error{Number: 300, Message: "VIEW DEFINITION permission was denied on object 'OrdersDB', database 'OrdersDB'."}, want: true},
+		{name: "mssql 15247 user lacks permission", err: mssql.Error{Number: 15247, Message: "User does not have permission to perform this action."}, want: true},
+		{name: "mssql pointer error", err: &mssql.Error{Number: 916, Message: "localized"}, want: true},
+		{name: "wrapped mssql error", err: fmt.Errorf("query failed: %w", mssql.Error{Number: 229, Message: "localized"}), want: true},
+		{
+			name: "mssql multi-error with 916 in All",
+			err: mssql.Error{
+				Number:  3621,
+				Message: "The statement has been terminated.",
+				All: []mssql.Error{
+					{Number: 916, Message: "localized"},
+					{Number: 3621, Message: "The statement has been terminated."},
+				},
+			},
+			want: true,
+		},
+		{name: "plain string 916 message", err: errors.New(`mssql: The server principal "sqlsights" is not able to access the database "OrdersDB" under the current security context.`), want: true},
+		{name: "plain string select denied", err: errors.New("mssql: The SELECT permission was denied on the object 'objects', database 'OrdersDB', schema 'sys'."), want: true},
+		{name: "plain string permission denied", err: errors.New("VIEW DATABASE STATE permission denied in database 'OrdersDB'."), want: true},
+		{name: "plain string does not have permission", err: errors.New("The user does not have permission to perform this action."), want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isPermissionError(tc.err); got != tc.want {
+				t.Fatalf("isPermissionError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWaitResourceResolver_PermissionErrorNegativeCachesDatabase(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeLockMetadataLookup{
+		databases: map[int]string{
+			6: "RestrictedDB",
+			7: "AllowedDB",
+			8: "SelectDeniedDB",
+			9: "PageInfoDeniedDB",
+		},
+		hobtHandler: func(dbName string, hobtID int64) (string, string, string, error) {
+			switch dbName {
+			case "RestrictedDB":
+				return "", "", "", mssql.Error{
+					Number:  916,
+					Message: `The server principal "sqlsights" is not able to access the database "RestrictedDB" under the current security context.`,
+				}
+			case "AllowedDB":
+				if hobtID == 555 {
+					return "dbo", "Payments", "PK_Payments", nil
+				}
+			}
+			return "", "", "", sql.ErrNoRows
+		},
+		objectHandler: func(dbName string, objectID int64) (string, string, error) {
+			if dbName == "SelectDeniedDB" {
+				return "", "", mssql.Error{
+					Number:  229,
+					Message: "The SELECT permission was denied on the object 'objects', database 'SelectDeniedDB', schema 'sys'.",
+				}
+			}
+			return "", "", sql.ErrNoRows
+		},
+		pageHandler: func(dbID int, dbName string, fileID int, pageID int64) (string, string, string, error) {
+			if dbName == "PageInfoDeniedDB" {
+				return "", "", "", mssql.Error{
+					Number:  297,
+					Message: "The user does not have permission to perform this action.",
+				}
+			}
+			return "", "", "", sql.ErrNoRows
+		},
+	}
+
+	resolver := NewWaitResourceResolver(fake)
+
+	// First lookup on RestrictedDB hits SQL Server, gets 916, caches negative result, returns graceful fallback with nil error.
+	r1, err := resolver.Resolve(ctx, "KEY: 6:100 (aaa)", "")
+	if err != nil {
+		t.Fatalf("expected nil error on permission denial, got %v", err)
+	}
+	if r1.Database != "RestrictedDB" || r1.Table != "" || r1.Index != "" || r1.ResourceType != "KEY" {
+		t.Fatalf("unexpected r1: %+v", r1)
+	}
+	if fake.hobtCalls != 1 {
+		t.Fatalf("LookupByHoBT calls = %d, want 1", fake.hobtCalls)
+	}
+
+	// Subsequent lookups on RestrictedDB across ALL resource types and different IDs skip SQL Server completely.
+	subsequent := []struct {
+		raw      string
+		wantType string
+	}{
+		{raw: "KEY: 6:200 (bbb)", wantType: "KEY"},
+		{raw: "HOBT: 6:300", wantType: "HOBT"},
+		{raw: "OBJECT: 6:400:0", wantType: "OBJECT"},
+		{raw: "ALLOCATION_UNIT: 6:500", wantType: "ALLOCATION_UNIT"},
+		{raw: "PAGE: 6:1:600", wantType: "PAGE"},
+		{raw: "RID: 6:1:600:5", wantType: "RID"},
+	}
+	for _, tc := range subsequent {
+		got, err := resolver.Resolve(ctx, tc.raw, "")
+		if err != nil {
+			t.Fatalf("Resolve(%q) returned unexpected error: %v", tc.raw, err)
+		}
+		if got.Database != "RestrictedDB" || got.Table != "" || got.ResourceType != tc.wantType {
+			t.Fatalf("Resolve(%q) = %+v, want Database=RestrictedDB Table=\"\" ResourceType=%s", tc.raw, got, tc.wantType)
+		}
+	}
+	if fake.hobtCalls != 1 || fake.objectCalls != 0 || fake.allocCalls != 0 || fake.pageCalls != 0 {
+		t.Fatalf("expected no further SQL lookups for RestrictedDB; got hobt=%d object=%d alloc=%d page=%d",
+			fake.hobtCalls, fake.objectCalls, fake.allocCalls, fake.pageCalls)
+	}
+
+	// Fallback DB name matching with different casing also hits the negative cache without querying SQL Server.
+	rCase, err := resolver.Resolve(ctx, "KEY: 99:777 (ccc)", "restricteddb")
+	if err != nil {
+		t.Fatalf("expected nil error on case-insensitive negative cache hit, got %v", err)
+	}
+	if rCase.Database != "restricteddb" || rCase.Table != "" || rCase.ResourceType != "KEY" {
+		t.Fatalf("unexpected rCase: %+v", rCase)
+	}
+	if fake.hobtCalls != 1 {
+		t.Fatalf("expected no lookup for case-insensitive negative cache hit, got hobtCalls=%d", fake.hobtCalls)
+	}
+
+	// Other databases remain unaffected and resolve normally.
+	allowed, err := resolver.Resolve(ctx, "KEY: 7:555 (ddd)", "")
+	if err != nil {
+		t.Fatalf("expected nil error for AllowedDB, got %v", err)
+	}
+	if allowed.Database != "AllowedDB" || allowed.Table != "dbo.Payments" || allowed.Index != "PK_Payments" {
+		t.Fatalf("unexpected allowed target: %+v", allowed)
+	}
+	if fake.hobtCalls != 2 {
+		t.Fatalf("LookupByHoBT calls = %d, want 2 (1 RestrictedDB + 1 AllowedDB)", fake.hobtCalls)
+	}
+
+	// Error 229 on LookupByObjectID negatively caches SelectDeniedDB for subsequent lookups too.
+	s1, err := resolver.Resolve(ctx, "OBJECT: 8:111:0", "")
+	if err != nil || s1.Database != "SelectDeniedDB" || s1.Table != "" {
+		t.Fatalf("unexpected s1: %+v, err=%v", s1, err)
+	}
+	s2, err := resolver.Resolve(ctx, "KEY: 8:222 (eee)", "")
+	if err != nil || s2.Database != "SelectDeniedDB" || s2.Table != "" {
+		t.Fatalf("unexpected s2: %+v, err=%v", s2, err)
+	}
+	if fake.objectCalls != 1 || fake.hobtCalls != 2 {
+		t.Fatalf("expected SelectDeniedDB negative cached after 229; got objectCalls=%d hobtCalls=%d", fake.objectCalls, fake.hobtCalls)
+	}
+
+	// Error 297 on LookupByPage negatively caches PageInfoDeniedDB for subsequent lookups too.
+	p1, err := resolver.Resolve(ctx, "PAGE: 9:1:999", "")
+	if err != nil || p1.Database != "PageInfoDeniedDB" || p1.Table != "" {
+		t.Fatalf("unexpected p1: %+v, err=%v", p1, err)
+	}
+	p2, err := resolver.Resolve(ctx, "OBJECT: 9:333:0", "")
+	if err != nil || p2.Database != "PageInfoDeniedDB" || p2.Table != "" {
+		t.Fatalf("unexpected p2: %+v, err=%v", p2, err)
+	}
+	if fake.pageCalls != 1 || fake.objectCalls != 1 {
+		t.Fatalf("expected PageInfoDeniedDB negative cached after 297; got pageCalls=%d objectCalls=%d", fake.pageCalls, fake.objectCalls)
 	}
 }
 
