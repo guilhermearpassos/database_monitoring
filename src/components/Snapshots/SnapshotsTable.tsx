@@ -5,27 +5,32 @@ import { FetchResponse, getBackendSrv } from '@grafana/runtime';
 import {
   Alert,
   Button,
-  Combobox,
-  ComboboxOption,
-  Input,
   LoadingPlaceholder,
-  Switch,
   Tab,
   TabsBar,
   Tooltip,
   useStyles2,
 } from '@grafana/ui';
 import { lastValueFrom, Observable } from 'rxjs';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, Clock, Lock, Search } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, BarChart3, ChevronDown, ChevronRight, Clock, Lock, X } from 'lucide-react';
 import { SnapshotSampleItem, SnapshotSummaryItem } from './types';
 import { buildBlockingTrees, SnapshotBlockingTree } from './SnapshotBlockingTree';
 import { formatDurationMs } from '../../utils/sqlHelpers';
 import { getWaitEventColor } from '../../utils/wait_event_colors';
 import { TempoTraceLink } from '../TempoTraceLink';
+import { NavLinkButton } from '../NavLinkButton';
 import { extractErrorMessage } from '../../utils/urlState';
 
 export type SnapshotSortField = 'timestamp' | 'connections' | 'blockers' | 'waiters' | 'wait_duration_ms';
 export type SortDirection = 'asc' | 'desc';
+export type SnapshotSampleTab = 'samples' | 'blocking';
+
+export interface SnapshotSampleFilters {
+  databases: string[];
+  status: string;
+  onlyLocking: boolean;
+  text: string;
+}
 
 const getStyles = (theme: GrafanaTheme2) => ({
   wrapper: css`
@@ -92,12 +97,19 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border-left: 3px solid ${theme.colors.primary.border};
     padding: ${theme.spacing(1.5, 2)};
   `,
-  sampleFilterBar: css`
+  sampleFilterSummary: css`
     display: flex;
     align-items: center;
+    justify-content: space-between;
     flex-wrap: wrap;
-    gap: ${theme.spacing(1.5)};
-    margin: ${theme.spacing(1.25, 0)};
+    gap: ${theme.spacing(1)};
+    margin: ${theme.spacing(1, 0)};
+    padding: ${theme.spacing(0.75, 1.25)};
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.secondary};
+    border: 1px solid ${theme.colors.border.weak};
+    font-size: ${theme.typography.bodySmall.fontSize};
+    color: ${theme.colors.text.secondary};
   `,
   samplesTable: css`
     width: 100%;
@@ -153,6 +165,41 @@ const getStyles = (theme: GrafanaTheme2) => ({
     background: ${theme.colors.background.secondary};
     border: 1px solid ${theme.colors.border.weak};
   `,
+  waitSegmentBtn: css`
+    border: none;
+    padding: 0;
+    margin: 0;
+    height: 100%;
+    cursor: pointer;
+    transition: opacity 0.12s ease;
+
+    &:hover {
+      filter: brightness(1.12);
+    }
+  `,
+  dbBadgeBtn: css`
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.secondary};
+    border: 1px solid ${theme.colors.border.weak};
+    color: ${theme.colors.text.primary};
+    font-family: ${theme.typography.fontFamilyMonospace};
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+
+    &:hover {
+      border-color: ${theme.colors.primary.border};
+      background: ${theme.colors.primary.transparent};
+    }
+  `,
+  dbBadgeBtnActive: css`
+    border-color: ${theme.colors.primary.main};
+    background: ${theme.colors.primary.transparent};
+    color: ${theme.colors.primary.text};
+  `,
   blockerPill: css`
     display: inline-flex;
     align-items: center;
@@ -200,6 +247,14 @@ const getStyles = (theme: GrafanaTheme2) => ({
     background: ${theme.colors.background.secondary};
     font-size: ${theme.typography.bodySmall.fontSize};
   `,
+  pageSizeSelect: css`
+    padding: 2px 6px;
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.primary};
+    color: ${theme.colors.text.primary};
+    border: 1px solid ${theme.colors.border.medium};
+    font-size: ${theme.typography.bodySmall.fontSize};
+  `,
   emptyState: css`
     padding: ${theme.spacing(5)};
     text-align: center;
@@ -207,7 +262,11 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
 });
 
-const WaitBreakdownBar: React.FC<{ counts: Record<string, number> }> = ({ counts }) => {
+const WaitBreakdownBar: React.FC<{
+  counts: Record<string, number>;
+  activeWaitFilter?: string;
+  onToggleWaitFilter?: (wait: string) => void;
+}> = ({ counts, activeWaitFilter, onToggleWaitFilter }) => {
   const styles = useStyles2(getStyles);
   const entries = Object.entries(counts || {}).sort((a, b) => b[1] - a[1]);
   const total = entries.reduce((sum, [, c]) => sum + c, 0);
@@ -225,8 +284,36 @@ const WaitBreakdownBar: React.FC<{ counts: Record<string, number> }> = ({ counts
         }
         const label = rawWait === '' ? 'cpu' : rawWait;
         const color = getWaitEventColor(label);
+        const isActive = Boolean(activeWaitFilter && activeWaitFilter === label);
+        const dimmed = Boolean(activeWaitFilter && !isActive);
+        const tip = onToggleWaitFilter
+          ? `${label}: ${count} (${pct.toFixed(1)}%) — ${isActive ? 'Click to clear filter' : 'Click to filter by wait event'}`
+          : `${label}: ${count} (${pct.toFixed(1)}%)`;
+
+        if (onToggleWaitFilter) {
+          return (
+            <Tooltip key={label} content={tip}>
+              <button
+                type="button"
+                className={styles.waitSegmentBtn}
+                aria-label={`Filter by wait event ${label}`}
+                aria-pressed={isActive}
+                style={{
+                  width: `${pct}%`,
+                  backgroundColor: `rgba(${color})`,
+                  opacity: dimmed ? 0.3 : 1,
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleWaitFilter(label);
+                }}
+              />
+            </Tooltip>
+          );
+        }
+
         return (
-          <Tooltip key={label} content={`${label}: ${count} (${pct.toFixed(1)}%)`}>
+          <Tooltip key={label} content={tip}>
             <div style={{ width: `${pct}%`, backgroundColor: `rgba(${color})`, height: '100%' }} />
           </Tooltip>
         );
@@ -243,47 +330,54 @@ const ExpandedSnapshotPanel: React.FC<{
   onRetry: () => void;
   timeRange: TimeRange;
   onSelectSample: (snapId: string, sampleId: string) => void;
-}> = ({ samples, loading, error, onRetry, timeRange, onSelectSample }) => {
+  sampleFilters: SnapshotSampleFilters;
+  activeTab: SnapshotSampleTab;
+  onChangeTab: (tab: SnapshotSampleTab) => void;
+  onClearSampleFilters?: () => void;
+  onToggleDatabase?: (db: string) => void;
+  onVisibleSamplesChange?: (samples: SnapshotSampleItem[]) => void;
+  getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
+}> = ({
+  samples,
+  loading,
+  error,
+  onRetry,
+  timeRange,
+  onSelectSample,
+  sampleFilters,
+  activeTab,
+  onChangeTab,
+  onClearSampleFilters,
+  onToggleDatabase,
+  onVisibleSamplesChange,
+  getQueryMetricsUrl,
+}) => {
   const styles = useStyles2(getStyles);
-  const [activeTab, setActiveTab] = useState<'samples' | 'blocking'>('samples');
-  const [dbFilter, setDbFilter] = useState<string>('');
-  const [statusFilter, setStatusFilter] = useState<string>('');
-  const [onlyLocking, setOnlyLocking] = useState(false);
-  const [textFilter, setTextFilter] = useState('');
-
-  const dbOptions = useMemo<Array<ComboboxOption<string>>>(() => {
-    const set = new Set<string>();
-    (samples ?? []).forEach((s) => s.database && set.add(s.database));
-    return Array.from(set)
-      .sort()
-      .map((d) => ({ label: d, value: d }));
-  }, [samples]);
-
-  const statusOptions = useMemo<Array<ComboboxOption<string>>>(() => {
-    const set = new Set<string>();
-    (samples ?? []).forEach((s) => s.status && set.add(s.status));
-    return Array.from(set)
-      .sort()
-      .map((s) => ({ label: s, value: s }));
-  }, [samples]);
 
   const blockingChainsCount = useMemo(() => buildBlockingTrees(samples ?? []).length, [samples]);
 
+  const hasSampleFilters =
+    sampleFilters.databases.length > 0 ||
+    Boolean(sampleFilters.status) ||
+    sampleFilters.onlyLocking ||
+    Boolean(sampleFilters.text.trim());
+
   const filteredSamples = useMemo(() => {
-    const q = textFilter.trim().toLowerCase();
+    const q = sampleFilters.text.trim().toLowerCase();
     return (samples ?? [])
       .filter((s) => {
-        if (dbFilter && s.database !== dbFilter) {
+        if (sampleFilters.databases.length > 0 && !sampleFilters.databases.includes(s.database)) {
           return false;
         }
-        if (statusFilter && s.status !== statusFilter) {
+        if (sampleFilters.status && s.status !== sampleFilters.status) {
           return false;
         }
-        if (onlyLocking && !s.is_blocked && !s.is_blocker) {
+        if (sampleFilters.onlyLocking && !s.is_blocked && !s.is_blocker) {
           return false;
         }
         if (q) {
-          const hay = `${s.text} ${s.session_id} ${s.user} ${s.wait_event} ${s.database} ${s.trace_id || ''} ${s.program_name} ${s.client_ip || ''}`.toLowerCase();
+          const hay =
+            `${s.text} ${s.session_id} ${s.user} ${s.wait_event} ${s.database} ${s.trace_id || ''} ${s.program_name} ${s.client_ip || ''} ${s.query_hash || ''}`.toLowerCase();
           if (!hay.includes(q)) {
             return false;
           }
@@ -299,7 +393,11 @@ const ExpandedSnapshotPanel: React.FC<{
         }
         return b.elapsed_ms - a.elapsed_ms;
       });
-  }, [samples, dbFilter, statusFilter, onlyLocking, textFilter]);
+  }, [samples, sampleFilters]);
+
+  useEffect(() => {
+    onVisibleSamplesChange?.(filteredSamples);
+  }, [filteredSamples, onVisibleSamplesChange]);
 
   if (loading) {
     return (
@@ -322,20 +420,22 @@ const ExpandedSnapshotPanel: React.FC<{
     );
   }
 
+  const totalSamples = (samples ?? []).length;
+
   return (
     <div className={styles.detailPanel}>
       <TabsBar>
         <Tab
           label="Samples"
-          counter={(samples ?? []).length}
+          counter={filteredSamples.length}
           active={activeTab === 'samples'}
-          onChangeTab={() => setActiveTab('samples')}
+          onChangeTab={() => onChangeTab('samples')}
         />
         <Tab
           label="Blocking Chains"
           counter={blockingChainsCount}
           active={activeTab === 'blocking'}
-          onChangeTab={() => setActiveTab('blocking')}
+          onChangeTab={() => onChangeTab('blocking')}
         />
       </TabsBar>
 
@@ -343,38 +443,22 @@ const ExpandedSnapshotPanel: React.FC<{
         <SnapshotBlockingTree samples={samples ?? []} timeRange={timeRange} onSelectSample={onSelectSample} />
       ) : (
         <>
-          <div className={styles.sampleFilterBar}>
-            <Combobox<string>
-              width={22}
-              options={dbOptions}
-              value={dbFilter || null}
-              onChange={(o) => setDbFilter(o?.value || '')}
-              placeholder="All databases"
-              isClearable
-            />
-            <Combobox<string>
-              width={18}
-              options={statusOptions}
-              value={statusFilter || null}
-              onChange={(o) => setStatusFilter(o?.value || '')}
-              placeholder="All statuses"
-              isClearable
-            />
-            <div style={{ minWidth: 220, flex: 1 }}>
-              <Input
-                prefix={<Search size={13} />}
-                value={textFilter}
-                onChange={(e) => setTextFilter(e.currentTarget.value)}
-                placeholder="Search SQL, session, user, wait, traceId..."
-              />
+          {hasSampleFilters && (
+            <div className={styles.sampleFilterSummary}>
+              <span>
+                Showing <strong>{filteredSamples.length}</strong> of <strong>{totalSamples}</strong> samples matching
+                top-level filters
+              </span>
+              {onClearSampleFilters && (
+                <Button size="sm" variant="secondary" fill="text" onClick={onClearSampleFilters}>
+                  <X size={12} />
+                  <span style={{ marginLeft: 4 }}>Clear sample filters</span>
+                </Button>
+              )}
             </div>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-              <Switch value={onlyLocking} onChange={(e) => setOnlyLocking(e.currentTarget.checked)} />
-              <span>Blocking / Blocked only</span>
-            </label>
-          </div>
+          )}
 
-          <div className={styles.tableScroll}>
+          <div className={styles.tableScroll} style={{ marginTop: hasSampleFilters ? 0 : 12 }}>
             <table className={styles.samplesTable}>
               <thead>
                 <tr>
@@ -387,12 +471,13 @@ const ExpandedSnapshotPanel: React.FC<{
                   <th>Trace</th>
                   <th>User</th>
                   <th>SQL Query</th>
+                  {getQueryMetricsUrl && <th>Actions</th>}
                 </tr>
               </thead>
               <tbody>
                 {filteredSamples.length === 0 ? (
                   <tr>
-                    <td colSpan={9} style={{ textAlign: 'center', padding: 20, opacity: 0.7 }}>
+                    <td colSpan={getQueryMetricsUrl ? 10 : 9} style={{ textAlign: 'center', padding: 20, opacity: 0.7 }}>
                       No samples match the current filter.
                     </td>
                   </tr>
@@ -415,7 +500,33 @@ const ExpandedSnapshotPanel: React.FC<{
                         )}
                       </td>
                       <td className={styles.mono}>{s.session_id}</td>
-                      <td className={styles.mono}>{s.database || '-'}</td>
+                      <td className={styles.mono}>
+                        {s.database && onToggleDatabase ? (
+                          <Tooltip
+                            content={
+                              sampleFilters.databases.includes(s.database)
+                                ? `Click to remove ${s.database} filter`
+                                : `Click to filter samples by ${s.database}`
+                            }
+                          >
+                            <button
+                              type="button"
+                              className={`${styles.dbBadgeBtn} ${
+                                sampleFilters.databases.includes(s.database) ? styles.dbBadgeBtnActive : ''
+                              }`}
+                              aria-pressed={sampleFilters.databases.includes(s.database)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleDatabase(s.database);
+                              }}
+                            >
+                              {s.database}
+                            </button>
+                          </Tooltip>
+                        ) : (
+                          s.database || '-'
+                        )}
+                      </td>
                       <td className={styles.mono}>{formatDurationMs(s.elapsed_ms)}</td>
                       <td className={styles.mono}>{s.wait_event || 'CPU'}</td>
                       <td>{s.status}</td>
@@ -428,6 +539,25 @@ const ExpandedSnapshotPanel: React.FC<{
                           {s.text}
                         </div>
                       </td>
+                      {getQueryMetricsUrl && (
+                        <td onClick={(e) => e.stopPropagation()} style={{ whiteSpace: 'nowrap' }}>
+                          {s.query_hash ? (
+                            <Tooltip content="Open Query Profile (Query Metrics)">
+                              <NavLinkButton
+                                size="sm"
+                                variant="secondary"
+                                fill="outline"
+                                aria-label="Open Query Profile"
+                                to={getQueryMetricsUrl(s.query_hash, s.database)}
+                              >
+                                <BarChart3 size={12} />
+                              </NavLinkButton>
+                            </Tooltip>
+                          ) : (
+                            <span style={{ opacity: 0.4 }}>-</span>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   ))
                 )}
@@ -449,6 +579,17 @@ export const SnapshotsTable: React.FC<{
   onToggleExpand: (snapId: string) => void;
   onSelectSample: (snapId: string, sampleId: string) => void;
   timeRange: TimeRange;
+  sampleFilters: SnapshotSampleFilters;
+  sampleTab: SnapshotSampleTab;
+  onSampleTabChange: (tab: SnapshotSampleTab) => void;
+  onClearSampleFilters?: () => void;
+  onDiscoveredSampleMeta?: (databases: string[], statuses: string[]) => void;
+  activeWaitFilter?: string;
+  onToggleWaitFilter?: (wait: string) => void;
+  onToggleDatabase?: (db: string) => void;
+  onVisibleSamplesChange?: (samples: SnapshotSampleItem[]) => void;
+  filterKey?: string;
+  getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
 }> = ({
   summaries,
   sortField,
@@ -458,9 +599,31 @@ export const SnapshotsTable: React.FC<{
   onToggleExpand,
   onSelectSample,
   timeRange,
+  sampleFilters,
+  sampleTab,
+  onSampleTabChange,
+  onClearSampleFilters,
+  onDiscoveredSampleMeta,
+  activeWaitFilter,
+  onToggleWaitFilter,
+  onToggleDatabase,
+  onVisibleSamplesChange,
+  filterKey = '',
+  getQueryMetricsUrl,
 }) => {
   const styles = useStyles2(getStyles);
-  const [page, setPage] = useState(1);
+  const [pageState, setPageState] = useState<{ filterKey: string; page: number }>({ filterKey, page: 1 });
+  const page = pageState.filterKey === filterKey ? pageState.page : 1;
+  const setPage = useCallback(
+    (updater: number | ((prev: number) => number)) => {
+      setPageState((prev) => {
+        const cur = prev.filterKey === filterKey ? prev.page : 1;
+        const next = typeof updater === 'function' ? updater(cur) : updater;
+        return { filterKey, page: next };
+      });
+    },
+    [filterKey]
+  );
   const [pageSize, setPageSize] = useState(25);
   const [samplesCache, setSamplesCache] = useState<Record<string, SnapshotSampleItem[]>>({});
   const [samplesLoading, setSamplesLoading] = useState<Record<string, boolean>>({});
@@ -533,6 +696,25 @@ export const SnapshotsTable: React.FC<{
     }
   }, [expandedSnapId, fetchSamples]);
 
+  useEffect(() => {
+    if (!onDiscoveredSampleMeta) {
+      return;
+    }
+    const dbSet = new Set<string>();
+    const statusSet = new Set<string>();
+    for (const list of Object.values(samplesCache)) {
+      for (const s of list) {
+        if (s.database) {
+          dbSet.add(s.database);
+        }
+        if (s.status) {
+          statusSet.add(s.status);
+        }
+      }
+    }
+    onDiscoveredSampleMeta(Array.from(dbSet).sort(), Array.from(statusSet).sort());
+  }, [samplesCache, onDiscoveredSampleMeta]);
+
   const sortedSummaries = useMemo(() => {
     const copy = [...summaries];
     const dir = sortDir === 'asc' ? 1 : -1;
@@ -570,7 +752,7 @@ export const SnapshotsTable: React.FC<{
       const targetPage = Math.floor(idx / pageSize) + 1;
       setPage(targetPage);
     }
-  }, [expandedSnapId, sortedSummaries, pageSize]);
+  }, [expandedSnapId, sortedSummaries, pageSize, setPage]);
 
   const totalPages = Math.max(1, Math.ceil(sortedSummaries.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -605,12 +787,12 @@ export const SnapshotsTable: React.FC<{
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           Rows:
           <select
+            className={styles.pageSizeSelect}
             value={pageSize}
             onChange={(e) => {
               setPageSize(Number(e.target.value));
               setPage(1);
             }}
-            style={{ padding: '2px 6px', borderRadius: 3 }}
           >
             <option value={25}>25</option>
             <option value={50}>50</option>
@@ -686,7 +868,11 @@ export const SnapshotsTable: React.FC<{
                     </td>
                     <td className={styles.mono}>{formatDurationMs(snap.wait_duration_ms)}</td>
                     <td>
-                      <WaitBreakdownBar counts={snap.connections_by_wait_event} />
+                      <WaitBreakdownBar
+                        counts={snap.connections_by_wait_event}
+                        activeWaitFilter={activeWaitFilter}
+                        onToggleWaitFilter={onToggleWaitFilter}
+                      />
                     </td>
                   </tr>
                   {isExpanded && (
@@ -700,6 +886,13 @@ export const SnapshotsTable: React.FC<{
                           onRetry={() => fetchSamples(snap.id, true)}
                           timeRange={timeRange}
                           onSelectSample={onSelectSample}
+                          sampleFilters={sampleFilters}
+                          activeTab={sampleTab}
+                          onChangeTab={onSampleTabChange}
+                          onClearSampleFilters={onClearSampleFilters}
+                          onToggleDatabase={onToggleDatabase}
+                          onVisibleSamplesChange={onVisibleSamplesChange}
+                          getQueryMetricsUrl={getQueryMetricsUrl}
                         />
                       </td>
                     </tr>

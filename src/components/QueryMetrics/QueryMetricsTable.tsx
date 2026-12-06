@@ -116,6 +116,17 @@ const getStyles = (theme: GrafanaTheme2) => ({
     white-space: nowrap;
     border: 1px solid transparent;
   `,
+  clickableBadge: css`
+    cursor: pointer;
+    transition: filter 0.12s ease, box-shadow 0.12s ease;
+
+    &:hover {
+      filter: brightness(1.1);
+    }
+  `,
+  badgeActive: css`
+    box-shadow: 0 0 0 1.5px ${theme.colors.primary.main};
+  `,
   tagError: css`
     background: ${theme.colors.error.transparent};
     color: ${theme.colors.error.text};
@@ -137,6 +148,7 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border-radius: ${theme.shape.radius.default};
     background: ${theme.colors.background.secondary};
     border: 1px solid ${theme.colors.border.weak};
+    color: ${theme.colors.text.primary};
     font-family: ${theme.typography.fontFamilyMonospace};
     font-size: 12px;
     white-space: nowrap;
@@ -200,6 +212,14 @@ const getStyles = (theme: GrafanaTheme2) => ({
     background: ${theme.colors.background.secondary};
     font-size: ${theme.typography.bodySmall.fontSize};
   `,
+  pageSizeSelect: css`
+    padding: 2px 6px;
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.primary};
+    color: ${theme.colors.text.primary};
+    border: 1px solid ${theme.colors.border.medium};
+    font-size: ${theme.typography.bodySmall.fontSize};
+  `,
   emptyState: css`
     padding: ${theme.spacing(5)};
     text-align: center;
@@ -232,6 +252,49 @@ const AGG_MODE_OPTIONS: Array<{ label: string; value: QueryMetricsAggregationMod
   { label: 'Avg / Exec', value: 'avg' },
 ];
 
+export function sortQueryMetricItems(
+  metrics: QueryMetricItem[],
+  sortField: QueryMetricsSortField,
+  sortDir: SortDirection
+): QueryMetricItem[] {
+  const copy = [...metrics];
+  const dir = sortDir === 'asc' ? 1 : -1;
+  copy.sort((a, b) => {
+    switch (sortField) {
+      case 'avg_elapsed_ms':
+        return (a.avg_elapsed_ms - b.avg_elapsed_ms) * dir;
+      case 'total_worker_ms':
+        return (a.total_worker_ms - b.total_worker_ms) * dir;
+      case 'avg_worker_ms':
+        return (a.avg_worker_ms - b.avg_worker_ms) * dir;
+      case 'execution_count':
+        return (a.execution_count - b.execution_count) * dir;
+      case 'total_logical_reads':
+        return (a.total_logical_reads - b.total_logical_reads) * dir;
+      case 'avg_logical_reads':
+        return (a.avg_logical_reads - b.avg_logical_reads) * dir;
+      case 'total_physical_reads':
+        return (a.total_physical_reads - b.total_physical_reads) * dir;
+      case 'total_spills':
+        return (a.total_spills - b.total_spills) * dir;
+      case 'avg_spills':
+        return ((a.avg_spills ?? 0) - (b.avg_spills ?? 0)) * dir;
+      case 'total_grant_kb':
+        return ((a.total_grant_kb ?? 0) - (b.total_grant_kb ?? 0)) * dir;
+      case 'avg_grant_kb':
+        return (a.avg_grant_kb - b.avg_grant_kb) * dir;
+      case 'avg_rows':
+        return (a.avg_rows - b.avg_rows) * dir;
+      case 'last_execution_time':
+        return (new Date(a.last_execution_time).getTime() - new Date(b.last_execution_time).getTime()) * dir;
+      case 'total_elapsed_ms':
+      default:
+        return (a.total_elapsed_ms - b.total_elapsed_ms) * dir;
+    }
+  });
+  return copy;
+}
+
 export const QueryMetricsTable: React.FC<{
   metrics: QueryMetricItem[];
   aggMode: QueryMetricsAggregationMode;
@@ -242,6 +305,11 @@ export const QueryMetricsTable: React.FC<{
   onSelectMetric: (item: QueryMetricItem) => void;
   getPlanAnalysisUrl: (item: QueryMetricItem) => string;
   getSnapshotsUrl: (item: QueryMetricItem) => string;
+  selectedDatabases?: string[];
+  selectedIssues?: string[];
+  onToggleDatabase?: (db: string) => void;
+  onToggleIssue?: (issue: string) => void;
+  filterKey?: string;
 }> = ({
   metrics,
   aggMode,
@@ -252,9 +320,22 @@ export const QueryMetricsTable: React.FC<{
   onSelectMetric,
   getPlanAnalysisUrl,
   getSnapshotsUrl,
+  selectedDatabases = [],
+  selectedIssues = [],
+  onToggleDatabase,
+  onToggleIssue,
+  filterKey = '',
 }) => {
   const styles = useStyles2(getStyles);
-  const [page, setPage] = useState(1);
+  const [pageState, setPageState] = useState<{ filterKey: string; page: number }>({ filterKey, page: 1 });
+  const page = pageState.filterKey === filterKey ? pageState.page : 1;
+  const setPage = (updater: number | ((prev: number) => number)) => {
+    setPageState((prev) => {
+      const cur = prev.filterKey === filterKey ? prev.page : 1;
+      const next = typeof updater === 'function' ? updater(cur) : updater;
+      return { filterKey, page: next };
+    });
+  };
   const [pageSize, setPageSize] = useState(25);
   const isAvg = aggMode === 'avg';
 
@@ -264,44 +345,10 @@ export const QueryMetricsTable: React.FC<{
   const spillsSortField: QueryMetricsSortField = isAvg ? 'avg_spills' : 'total_spills';
   const grantSortField: QueryMetricsSortField = isAvg ? 'avg_grant_kb' : 'total_grant_kb';
 
-  const sorted = useMemo(() => {
-    const copy = [...metrics];
-    const dir = sortDir === 'asc' ? 1 : -1;
-    copy.sort((a, b) => {
-      switch (sortField) {
-        case 'avg_elapsed_ms':
-          return (a.avg_elapsed_ms - b.avg_elapsed_ms) * dir;
-        case 'total_worker_ms':
-          return (a.total_worker_ms - b.total_worker_ms) * dir;
-        case 'avg_worker_ms':
-          return (a.avg_worker_ms - b.avg_worker_ms) * dir;
-        case 'execution_count':
-          return (a.execution_count - b.execution_count) * dir;
-        case 'total_logical_reads':
-          return (a.total_logical_reads - b.total_logical_reads) * dir;
-        case 'avg_logical_reads':
-          return (a.avg_logical_reads - b.avg_logical_reads) * dir;
-        case 'total_physical_reads':
-          return (a.total_physical_reads - b.total_physical_reads) * dir;
-        case 'total_spills':
-          return (a.total_spills - b.total_spills) * dir;
-        case 'avg_spills':
-          return ((a.avg_spills ?? 0) - (b.avg_spills ?? 0)) * dir;
-        case 'total_grant_kb':
-          return ((a.total_grant_kb ?? 0) - (b.total_grant_kb ?? 0)) * dir;
-        case 'avg_grant_kb':
-          return (a.avg_grant_kb - b.avg_grant_kb) * dir;
-        case 'avg_rows':
-          return (a.avg_rows - b.avg_rows) * dir;
-        case 'last_execution_time':
-          return (new Date(a.last_execution_time).getTime() - new Date(b.last_execution_time).getTime()) * dir;
-        case 'total_elapsed_ms':
-        default:
-          return (a.total_elapsed_ms - b.total_elapsed_ms) * dir;
-      }
-    });
-    return copy;
-  }, [metrics, sortField, sortDir]);
+  const sorted = useMemo(
+    () => sortQueryMetricItems(metrics, sortField, sortDir),
+    [metrics, sortField, sortDir]
+  );
 
   const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -391,12 +438,12 @@ export const QueryMetricsTable: React.FC<{
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             Rows:
             <select
+              className={styles.pageSizeSelect}
               value={pageSize}
               onChange={(e) => {
                 setPageSize(Number(e.target.value));
                 setPage(1);
               }}
-              style={{ padding: '2px 6px', borderRadius: 3 }}
             >
               <option value={25}>25</option>
               <option value={50}>50</option>
@@ -466,6 +513,27 @@ export const QueryMetricsTable: React.FC<{
                             : meta.severity === 'warning'
                               ? styles.tagWarning
                               : styles.tagInfo;
+                        const isActive = selectedIssues.includes(flag);
+                        if (onToggleIssue) {
+                          return (
+                            <Tooltip
+                              key={flag}
+                              content={`${meta.description} — ${isActive ? 'Click to clear filter' : 'Click to filter by issue'}`}
+                            >
+                              <button
+                                type="button"
+                                className={`${styles.tagBadge} ${cls} ${styles.clickableBadge} ${isActive ? styles.badgeActive : ''}`}
+                                aria-pressed={isActive}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleIssue(flag);
+                                }}
+                              >
+                                {meta.shortLabel}
+                              </button>
+                            </Tooltip>
+                          );
+                        }
                         return (
                           <Tooltip key={flag} content={meta.description}>
                             <span className={`${styles.tagBadge} ${cls}`}>{meta.shortLabel}</span>
@@ -476,7 +544,31 @@ export const QueryMetricsTable: React.FC<{
                   </div>
                 </td>
                 <td>
-                  <span className={styles.dbBadge}>{item.database || '-'}</span>
+                  {item.database && onToggleDatabase ? (
+                    <Tooltip
+                      content={
+                        selectedDatabases.includes(item.database)
+                          ? `Click to remove ${item.database} filter`
+                          : `Click to filter by ${item.database}`
+                      }
+                    >
+                      <button
+                        type="button"
+                        className={`${styles.dbBadge} ${styles.clickableBadge} ${
+                          selectedDatabases.includes(item.database) ? styles.badgeActive : ''
+                        }`}
+                        aria-pressed={selectedDatabases.includes(item.database)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleDatabase(item.database);
+                        }}
+                      >
+                        {item.database}
+                      </button>
+                    </Tooltip>
+                  ) : (
+                    <span className={styles.dbBadge}>{item.database || '-'}</span>
+                  )}
                 </td>
                 <td>
                   <div className={styles.queryPreview} title={item.text}>

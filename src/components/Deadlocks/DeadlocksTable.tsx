@@ -2,8 +2,9 @@ import React from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Button, LoadingPlaceholder, RadioButtonGroup, Tooltip, useStyles2 } from '@grafana/ui';
-import { ArrowDown, ArrowUp, ArrowUpDown, Download } from 'lucide-react';
+import { Activity, ArrowDown, ArrowUp, ArrowUpDown, BarChart3, Download } from 'lucide-react';
 import { DeadlockItem, DeadlocksSortField, DeadlocksViewMode, SortDirection } from './types';
+import { NavLinkButton } from '../NavLinkButton';
 import { downloadTextFile, formatDurationMs } from '../../utils/sqlHelpers';
 
 const VIEW_MODE_OPTIONS: Array<{ label: string; value: DeadlocksViewMode }> = [
@@ -90,6 +91,17 @@ const getStyles = (theme: GrafanaTheme2) => ({
     white-space: nowrap;
     border: 1px solid transparent;
   `,
+  clickableBadge: css`
+    cursor: pointer;
+    transition: filter 0.12s ease, box-shadow 0.12s ease;
+
+    &:hover {
+      filter: brightness(1.1);
+    }
+  `,
+  badgeActive: css`
+    box-shadow: 0 0 0 1.5px ${theme.colors.primary.main};
+  `,
   badgeError: css`
     background: ${theme.colors.error.transparent};
     color: ${theme.colors.error.text};
@@ -116,9 +128,15 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border-radius: ${theme.shape.radius.default};
     background: ${theme.colors.background.secondary};
     border: 1px solid ${theme.colors.border.weak};
+    color: ${theme.colors.text.primary};
     font-family: ${theme.typography.fontFamilyMonospace};
     font-size: 11px;
     white-space: nowrap;
+  `,
+  dbList: css`
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
   `,
   sqlPreview: css`
     font-family: ${theme.typography.fontFamilyMonospace};
@@ -138,6 +156,12 @@ const getStyles = (theme: GrafanaTheme2) => ({
     font-family: ${theme.typography.fontFamilyMonospace};
     white-space: nowrap;
   `,
+  actionsCell: css`
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  `,
   pagination: css`
     display: flex;
     align-items: center;
@@ -147,6 +171,14 @@ const getStyles = (theme: GrafanaTheme2) => ({
     padding: ${theme.spacing(1.25, 1.5)};
     border-top: 1px solid ${theme.colors.border.weak};
     background: ${theme.colors.background.secondary};
+    font-size: ${theme.typography.bodySmall.fontSize};
+  `,
+  pageSizeSelect: css`
+    padding: 2px 6px;
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.primary};
+    color: ${theme.colors.text.primary};
+    border: 1px solid ${theme.colors.border.medium};
     font-size: ${theme.typography.bodySmall.fontSize};
   `,
   emptyState: css`
@@ -178,6 +210,12 @@ export const DeadlocksTable: React.FC<{
   onPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
   onSelectDeadlock: (item: DeadlockItem) => void;
+  getSnapshotsAroundUrl?: (timestampIso: string, database?: string) => string;
+  getQueryMetricsUrl?: (database?: string, queryHash?: string) => string;
+  selectedDatabases?: string[];
+  selectedPatterns?: string[];
+  onToggleDatabase?: (db: string) => void;
+  onTogglePattern?: (pattern: string) => void;
 }> = ({
   deadlocks,
   totalCount,
@@ -192,6 +230,12 @@ export const DeadlocksTable: React.FC<{
   onPageChange,
   onPageSizeChange,
   onSelectDeadlock,
+  getSnapshotsAroundUrl,
+  getQueryMetricsUrl,
+  selectedDatabases = [],
+  selectedPatterns = [],
+  onToggleDatabase,
+  onTogglePattern,
 }) => {
   const styles = useStyles2(getStyles);
 
@@ -290,11 +334,11 @@ export const DeadlocksTable: React.FC<{
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             Rows:
             <select
+              className={styles.pageSizeSelect}
               value={pageSize}
               onChange={(e) => {
                 onPageSizeChange(Number(e.target.value));
               }}
-              style={{ padding: '2px 6px', borderRadius: 3 }}
             >
               <option value={25}>25</option>
               <option value={50}>50</option>
@@ -361,12 +405,66 @@ export const DeadlocksTable: React.FC<{
                     )}
                   </td>
                   <td>
-                    <span className={`${styles.badge} ${severityClass(item.diagnosis?.severity)}`}>
-                      {item.diagnosis?.pattern_label || item.diagnosis?.pattern || 'Deadlock'}
-                    </span>
+                    {(() => {
+                      const pat = item.diagnosis?.pattern;
+                      const label = item.diagnosis?.pattern_label || pat || 'Deadlock';
+                      const isActive = Boolean(pat && selectedPatterns.includes(pat));
+                      if (pat && onTogglePattern) {
+                        return (
+                          <Tooltip
+                            content={isActive ? `Click to clear ${label} filter` : `Click to filter by ${label}`}
+                          >
+                            <button
+                              type="button"
+                              className={`${styles.badge} ${severityClass(item.diagnosis?.severity)} ${styles.clickableBadge} ${
+                                isActive ? styles.badgeActive : ''
+                              }`}
+                              aria-pressed={isActive}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onTogglePattern(pat);
+                              }}
+                            >
+                              {label}
+                            </button>
+                          </Tooltip>
+                        );
+                      }
+                      return (
+                        <span className={`${styles.badge} ${severityClass(item.diagnosis?.severity)}`}>{label}</span>
+                      );
+                    })()}
                   </td>
                   <td>
-                    <span className={styles.dbBadge}>{(item.databases ?? []).join(', ') || '-'}</span>
+                    {(item.databases ?? []).length === 0 ? (
+                      <span className={styles.dbBadge}>-</span>
+                    ) : onToggleDatabase ? (
+                      <div className={styles.dbList}>
+                        {item.databases.map((db) => {
+                          const isActive = selectedDatabases.includes(db);
+                          return (
+                            <Tooltip
+                              key={db}
+                              content={isActive ? `Click to remove ${db} filter` : `Click to filter by ${db}`}
+                            >
+                              <button
+                                type="button"
+                                className={`${styles.dbBadge} ${styles.clickableBadge} ${isActive ? styles.badgeActive : ''}`}
+                                aria-pressed={isActive}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleDatabase(db);
+                                }}
+                              >
+                                {db}
+                              </button>
+                            </Tooltip>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <span className={styles.dbBadge}>{item.databases.join(', ')}</span>
+                    )}
                   </td>
                   <td>
                     {(item.resources ?? []).slice(0, 3).map((r) => (
@@ -395,23 +493,59 @@ export const DeadlocksTable: React.FC<{
                   </td>
                   <td className={styles.mono}>{formatDurationMs(item.max_wait_ms)}</td>
                   <td onClick={(e) => e.stopPropagation()}>
-                    <Tooltip content="Download SSMS-compatible .xdl file">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        fill="outline"
-                        onClick={() =>
-                          downloadTextFile(
-                            `deadlock-${item.server || 'sql'}-${item.id.slice(0, 8)}.xdl`,
-                            item.xml_report,
-                            'application/xml;charset=utf-8'
-                          )
-                        }
-                      >
-                        <Download size={12} />
-                        <span style={{ marginLeft: 4 }}>.xdl</span>
-                      </Button>
-                    </Tooltip>
+                    <div className={styles.actionsCell}>
+                      {(() => {
+                        const victimQueryHash = victim?.query_hash || item.victim_query_hashes?.[0];
+                        const primaryDb = victim?.current_db_name || item.databases?.[0];
+                        return (
+                          <>
+                            {getQueryMetricsUrl && victimQueryHash && (
+                              <Tooltip content="Open Victim Query Profile (Query Metrics)">
+                                <NavLinkButton
+                                  size="sm"
+                                  variant="secondary"
+                                  fill="outline"
+                                  aria-label="Open Victim Query Profile"
+                                  to={getQueryMetricsUrl(primaryDb, victimQueryHash)}
+                                >
+                                  <BarChart3 size={12} />
+                                </NavLinkButton>
+                              </Tooltip>
+                            )}
+                            {getSnapshotsAroundUrl && (
+                              <Tooltip content="Open Snapshots (±2m around this deadlock)">
+                                <NavLinkButton
+                                  size="sm"
+                                  variant="secondary"
+                                  fill="outline"
+                                  aria-label="Open Snapshots around deadlock"
+                                  to={getSnapshotsAroundUrl(item.timestamp, primaryDb)}
+                                >
+                                  <Activity size={12} />
+                                </NavLinkButton>
+                              </Tooltip>
+                            )}
+                          </>
+                        );
+                      })()}
+                      <Tooltip content="Download SSMS-compatible .xdl file">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          fill="outline"
+                          onClick={() =>
+                            downloadTextFile(
+                              `deadlock-${item.server || 'sql'}-${item.id.slice(0, 8)}.xdl`,
+                              item.xml_report,
+                              'application/xml;charset=utf-8'
+                            )
+                          }
+                        >
+                          <Download size={12} />
+                          <span style={{ marginLeft: 4 }}>.xdl</span>
+                        </Button>
+                      </Tooltip>
+                    </div>
                   </td>
                 </tr>
               );

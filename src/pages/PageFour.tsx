@@ -12,6 +12,7 @@ import {
   LoadingPlaceholder,
   MultiCombobox,
   TimeRangePicker,
+  Tooltip,
   useStyles2,
 } from '@grafana/ui';
 import { GrafanaTheme2, TimeRange } from '@grafana/data';
@@ -27,24 +28,31 @@ import {
   SortDirection,
 } from '../components/Deadlocks/types';
 import { DeadlocksTable } from '../components/Deadlocks/DeadlocksTable';
-import { DeadlockDrawer } from '../components/Deadlocks/DeadlockDrawer';
+import { DeadlockDrawer, DeadlockDrawerTab } from '../components/Deadlocks/DeadlockDrawer';
 import { DeadlocksTimeline } from '../components/Deadlocks/DeadlocksTimeline';
+import { DrawerNavControls } from '../components/DrawerNavControls';
 import { NavLinkButton } from '../components/NavLinkButton';
 import {
-  applyTimeRangeToSearchParams,
   buildPreservedNavSearch,
   extractErrorMessage,
   parseCSVString,
-  parseTimeRangeFromSearchParams,
-  resolveTimeRange,
   setCSVParam,
   setOptionalParam,
   shiftTimeRange,
+  toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
+import { useUrlTimeRange } from '../utils/useUrlTimeRange';
 import { ROUTES } from '../constants';
 import { prefixRoute } from '../utils/utils.routing';
 import { formatDurationMs } from '../utils/sqlHelpers';
+
+const AUTO_REFRESH_OPTIONS: Array<ComboboxOption<number>> = [
+  { label: 'Auto-refresh: Off', value: 0 },
+  { label: 'Every 10s', value: 10000 },
+  { label: 'Every 30s', value: 30000 },
+  { label: 'Every 1m', value: 60000 },
+];
 
 const PATTERN_OPTIONS: Array<ComboboxOption<string>> = DEADLOCK_PATTERN_OPTIONS.map((p) => ({
   label: p.label,
@@ -102,6 +110,25 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border-radius: ${theme.shape.radius.default};
     padding: ${theme.spacing(1.5, 2)};
   `,
+  kpiCardBtn: css`
+    background: ${theme.colors.background.primary};
+    border: 1px solid ${theme.colors.border.weak};
+    border-radius: ${theme.shape.radius.default};
+    padding: ${theme.spacing(1.5, 2)};
+    text-align: left;
+    width: 100%;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+
+    &:hover {
+      border-color: ${theme.colors.primary.border};
+      background: ${theme.colors.action.hover};
+    }
+  `,
+  kpiCardActive: css`
+    border-color: ${theme.colors.primary.main};
+    background: ${theme.colors.primary.transparent};
+  `,
   kpiLabel: css`
     font-size: ${theme.typography.bodySmall.fontSize};
     color: ${theme.colors.text.secondary};
@@ -158,9 +185,36 @@ const PageFour = () => {
   const rawPageSize = Number(searchParams.get('pageSize') || '25') || 25;
   const pageSize = rawPageSize === 50 || rawPageSize === 100 ? rawPageSize : 25;
   const selectedDeadlockId = searchParams.get('deadlockId') || '';
+  const rawDrawerTab = searchParams.get('tab');
+  const drawerTab: DeadlockDrawerTab =
+    rawDrawerTab === 'processes' || rawDrawerTab === 'resources' || rawDrawerTab === 'xml' ? rawDrawerTab : 'graph';
 
-  const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
+  const [autoRefreshMs, setAutoRefreshMs] = useState<number>(0);
   const [refreshCounter, setRefreshCounter] = useState(0);
+  const [searchDraft, setSearchDraft] = useState<{ syncedFromUrl: string; value: string }>({
+    syncedFromUrl: searchQuery,
+    value: searchQuery,
+  });
+  const inputSearchValue = searchDraft.syncedFromUrl === searchQuery ? searchDraft.value : searchQuery;
+
+  const updateParams = useCallback(
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
+      const next = new URLSearchParams(searchParams);
+      mutator(next);
+      if (next.toString() === searchParams.toString()) {
+        return;
+      }
+      setSearchParams(next, { replace: !options?.push });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const {
+    timeRange,
+    handleTimeRangeChange: baseTimeRangeChange,
+    refreshTimeRange,
+  } = useUrlTimeRange(searchParams, updateParams);
+
   const startIso = timeRange.from.toISOString();
   const endIso = timeRange.to.toISOString();
   const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
@@ -208,21 +262,33 @@ const PageFour = () => {
   const error = deadlocksRequestKey && deadlocksState.key === deadlocksRequestKey ? deadlocksState.error : null;
 
   const handleRefresh = useCallback(() => {
-    setTimeRange((prev) => resolveTimeRange(prev));
+    refreshTimeRange();
     setRefreshCounter((c) => c + 1);
-  }, []);
+  }, [refreshTimeRange]);
 
-  const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void) => {
-      const next = new URLSearchParams(searchParams);
-      mutator(next);
-      if (next.toString() === searchParams.toString()) {
-        return;
-      }
-      setSearchParams(next, { replace: true });
-    },
-    [searchParams, setSearchParams]
-  );
+  useEffect(() => {
+    if (!autoRefreshMs || !selectedServer) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      handleRefresh();
+    }, autoRefreshMs);
+    return () => window.clearInterval(id);
+  }, [autoRefreshMs, selectedServer, handleRefresh]);
+
+  // Debounce search text updates before mutating URL & firing backend summary/list requests
+  useEffect(() => {
+    if (inputSearchValue === searchQuery) {
+      return;
+    }
+    const id = window.setTimeout(() => {
+      updateParams((p) => {
+        setOptionalParam(p, 'q', inputSearchValue);
+        p.delete('page');
+      });
+    }, 300);
+    return () => window.clearTimeout(id);
+  }, [inputSearchValue, searchQuery, updateParams]);
 
   useEffect(() => {
     let cancelled = false;
@@ -537,6 +603,11 @@ const PageFour = () => {
     return deadlocks.find((d) => d.id === selectedDeadlockId) ?? null;
   }, [deadlocks, selectedDeadlockId]);
 
+  const currentDeadlockIndex = useMemo(
+    () => (selectedDeadlockId ? deadlocks.findIndex((d) => d.id === selectedDeadlockId) : -1),
+    [deadlocks, selectedDeadlockId]
+  );
+
   const directDeadlockKey = selectedDeadlockId && !listDeadlock ? selectedDeadlockId : '';
   const [directDeadlockState, setDirectDeadlockState] = useState<{
     key: string;
@@ -603,13 +674,9 @@ const PageFour = () => {
 
   const handleTimeRangeChange = useCallback(
     (next: TimeRange) => {
-      setTimeRange(next);
-      updateParams((p) => {
-        applyTimeRangeToSearchParams(p, next);
-        p.delete('page');
-      });
+      baseTimeRangeChange(next, (p) => p.delete('page'));
     },
-    [updateParams]
+    [baseTimeRangeChange]
   );
 
   const handleSortChange = (field: DeadlocksSortField) => {
@@ -643,18 +710,35 @@ const PageFour = () => {
     });
   };
 
-  const getSnapshotsAroundUrl = (timestampIso: string) => {
+  const getSnapshotsAroundUrl = (timestampIso: string, database?: string) => {
     const center = new Date(timestampIso).getTime();
     if (!Number.isFinite(center)) {
-      return `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams)}`;
+      return `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
+        db: database || null,
+      })}`;
     }
     const from = new Date(center - 2 * 60_000).toISOString();
     const to = new Date(center + 2 * 60_000).toISOString();
-    return `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, { from, to })}`;
+    return `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
+      from,
+      to,
+      db: database || null,
+    })}`;
   };
 
+  const getQueryMetricsUrl = (db?: string, queryHash?: string) =>
+    `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+      queryHash: queryHash || null,
+      queryDb: queryHash ? db || null : null,
+      db: queryHash ? null : db || null,
+    })}`;
+
   const hasActiveFilters =
-    selectedDatabases.length > 0 || selectedPatterns.length > 0 || searchQuery.length > 0 || queryHashFilter.length > 0;
+    selectedDatabases.length > 0 ||
+    selectedPatterns.length > 0 ||
+    searchQuery.length > 0 ||
+    inputSearchValue.length > 0 ||
+    queryHashFilter.length > 0;
 
   return (
     <PluginPage>
@@ -692,9 +776,23 @@ const PageFour = () => {
             <BarChart3 size={14} />
             <span style={{ marginLeft: 6 }}>Query Metrics</span>
           </NavLinkButton>
-          <Button variant="secondary" fill="outline" onClick={handleRefresh} disabled={loading}>
-            <RefreshCw size={14} />
-          </Button>
+          <Combobox<number>
+            width={20}
+            options={AUTO_REFRESH_OPTIONS}
+            value={autoRefreshMs}
+            onChange={(opt) => setAutoRefreshMs(opt?.value ?? 0)}
+          />
+          <Tooltip content="Refresh">
+            <Button
+              variant="secondary"
+              fill="outline"
+              aria-label="Refresh"
+              onClick={handleRefresh}
+              disabled={loading}
+            >
+              <RefreshCw size={14} />
+            </Button>
+          </Tooltip>
           <TimeRangePicker
             value={timeRange}
             onChange={handleTimeRangeChange}
@@ -774,13 +872,16 @@ const PageFour = () => {
             <span className={styles.filterLabel}>Search SQL / Table / Index / App / SPID</span>
             <Input
               prefix={<Search size={14} />}
-              value={searchQuery}
-              onChange={(e) =>
-                updateParams((p) => {
-                  setOptionalParam(p, 'q', e.currentTarget.value);
-                  p.delete('page');
-                })
-              }
+              value={inputSearchValue}
+              onChange={(e) => setSearchDraft({ syncedFromUrl: searchQuery, value: e.currentTarget.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  updateParams((p) => {
+                    setOptionalParam(p, 'q', inputSearchValue);
+                    p.delete('page');
+                  });
+                }
+              }}
               placeholder="Filter by SQL, table, index, login, SPID..."
             />
           </div>
@@ -807,15 +908,16 @@ const PageFour = () => {
               size="sm"
               variant="secondary"
               fill="text"
-              onClick={() =>
+              onClick={() => {
+                setSearchDraft({ syncedFromUrl: '', value: '' });
                 updateParams((p) => {
                   p.delete('db');
                   p.delete('patterns');
                   p.delete('q');
                   p.delete('queryHash');
                   p.delete('page');
-                })
-              }
+                });
+              }}
             >
               <X size={13} />
               <span style={{ marginLeft: 4 }}>Clear Filters</span>
@@ -841,15 +943,53 @@ const PageFour = () => {
               <div className={styles.kpiValue}>{kpis.uniquePatterns.toLocaleString()}</div>
               <div className={styles.kpiSub}>Grouped by objects, indexes &amp; cycle type</div>
             </div>
-            <div className={styles.kpiCard}>
-              <div className={styles.kpiLabel}>Most Contested Object</div>
-              <div className={styles.kpiValue} style={{ fontSize: 15, lineHeight: 1.4, marginTop: 4 }} title={kpis.topObject}>
-                {kpis.topObject}
-              </div>
-              <div className={styles.kpiSub}>
-                {kpis.topObjectCount > 0 ? `Involved in ${kpis.topObjectCount} deadlock(s) on page` : 'No contention'}
-              </div>
-            </div>
+            {(() => {
+              const topObjTerm = kpis.topObject !== '-' ? kpis.topObject.replace(/\s*\[[^\]]+\]\s*$/, '').trim() : '';
+              const isTopObjActive = Boolean(topObjTerm && searchQuery.trim() === topObjTerm);
+              if (topObjTerm) {
+                return (
+                  <button
+                    type="button"
+                    className={`${styles.kpiCardBtn} ${isTopObjActive ? styles.kpiCardActive : ''}`}
+                    aria-pressed={isTopObjActive}
+                    title={
+                      isTopObjActive
+                        ? `Click to clear filter for ${topObjTerm}`
+                        : `Click to filter deadlocks involving ${topObjTerm}`
+                    }
+                    onClick={() =>
+                      updateParams((p) => {
+                        setOptionalParam(p, 'q', isTopObjActive ? null : topObjTerm);
+                        p.delete('page');
+                      })
+                    }
+                  >
+                    <div className={styles.kpiLabel}>Most Contested Object</div>
+                    <div
+                      className={styles.kpiValue}
+                      style={{ fontSize: 15, lineHeight: 1.4, marginTop: 4 }}
+                      title={kpis.topObject}
+                    >
+                      {kpis.topObject}
+                    </div>
+                    <div className={styles.kpiSub}>
+                      {kpis.topObjectCount > 0 ? `Involved in ${kpis.topObjectCount} deadlock(s) on page` : 'No contention'}
+                    </div>
+                  </button>
+                );
+              }
+              return (
+                <div className={styles.kpiCard}>
+                  <div className={styles.kpiLabel}>Most Contested Object</div>
+                  <div className={styles.kpiValue} style={{ fontSize: 15, lineHeight: 1.4, marginTop: 4 }} title={kpis.topObject}>
+                    {kpis.topObject}
+                  </div>
+                  <div className={styles.kpiSub}>
+                    {kpis.topObjectCount > 0 ? `Involved in ${kpis.topObjectCount} deadlock(s) on page` : 'No contention'}
+                  </div>
+                </div>
+              );
+            })()}
             <div className={styles.kpiCard}>
               <div className={styles.kpiLabel}>Longest Wait Before Kill</div>
               <div className={styles.kpiValue}>{formatDurationMs(kpis.maxWaitMs)}</div>
@@ -985,7 +1125,23 @@ const PageFour = () => {
             onSortChange={handleSortChange}
             onPageChange={handlePageChange}
             onPageSizeChange={handlePageSizeChange}
-            onSelectDeadlock={(item) => updateParams((p) => p.set('deadlockId', item.id))}
+            onSelectDeadlock={(item) => updateParams((p) => p.set('deadlockId', item.id), { push: true })}
+            getSnapshotsAroundUrl={getSnapshotsAroundUrl}
+            getQueryMetricsUrl={getQueryMetricsUrl}
+            selectedDatabases={selectedDatabases}
+            selectedPatterns={selectedPatterns}
+            onToggleDatabase={(db) =>
+              updateParams((p) => {
+                toggleCSVParam(p, 'db', db);
+                p.delete('page');
+              })
+            }
+            onTogglePattern={(pat) =>
+              updateParams((p) => {
+                toggleCSVParam(p, 'patterns', pat);
+                p.delete('page');
+              })
+            }
           />
         </>
       )}
@@ -994,12 +1150,38 @@ const PageFour = () => {
         <Drawer
           title="Deadlock Report & Analysis"
           size="lg"
-          onClose={() => updateParams((p) => p.delete('deadlockId'))}
+          onClose={() =>
+            updateParams((p) => {
+              p.delete('deadlockId');
+              p.delete('tab');
+            })
+          }
         >
           <div className={styles.drawerContent}>
             {selectedDeadlock ? (
               <DeadlockDrawer
                 deadlock={selectedDeadlock}
+                activeTab={drawerTab}
+                onTabChange={(tab) => updateParams((p) => setOptionalParam(p, 'tab', tab === 'graph' ? null : tab))}
+                navSlot={
+                  <DrawerNavControls
+                    currentIndex={currentDeadlockIndex}
+                    total={deadlocks.length}
+                    itemLabel="deadlock"
+                    onPrev={() => {
+                      const prev = deadlocks[currentDeadlockIndex - 1];
+                      if (prev) {
+                        updateParams((p) => p.set('deadlockId', prev.id), { push: true });
+                      }
+                    }}
+                    onNext={() => {
+                      const next = deadlocks[currentDeadlockIndex + 1];
+                      if (next) {
+                        updateParams((p) => p.set('deadlockId', next.id), { push: true });
+                      }
+                    }}
+                  />
+                }
                 getSnapshotsAroundUrl={getSnapshotsAroundUrl}
                 getPlanAnalysisUrl={(db, queryHash) =>
                   `${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams, {
@@ -1007,13 +1189,7 @@ const PageFour = () => {
                     q: queryHash || null,
                   })}`
                 }
-                getQueryMetricsUrl={(db, queryHash) =>
-                  `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
-                    queryHash: queryHash || null,
-                    queryDb: queryHash ? db || null : null,
-                    db: queryHash ? null : db || null,
-                  })}`
-                }
+                getQueryMetricsUrl={getQueryMetricsUrl}
               />
             ) : directDeadlockLoading ? (
               <LoadingPlaceholder text="Loading deadlock report..." />

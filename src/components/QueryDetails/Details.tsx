@@ -8,12 +8,13 @@ import {
   LoadingPlaceholder,
   Tab,
   TabsBar,
+  Tooltip,
   useStyles2,
 } from '@grafana/ui';
 import { Observable } from 'rxjs';
 import { FetchResponse, getBackendSrv } from '@grafana/runtime';
 import { GrafanaTheme2, TimeRange } from '@grafana/data';
-import { ArrowLeft, ExternalLink, RefreshCw } from 'lucide-react';
+import { ArrowLeft, BarChart3, Check, Copy, ExternalLink, FileSearch, RefreshCw, ShieldAlert } from 'lucide-react';
 import { ExecutionPlanViewer } from '../ExecutionPlanTree/plan';
 import { BlockingChainComponent } from './blockingChain';
 import { QueryDetails } from './types';
@@ -21,6 +22,7 @@ import { TempoTraceLink } from '../TempoTraceLink';
 import { QueryHistoryChart } from '../QueryMetrics/QueryHistoryChart';
 import { SqlQueryCard } from '../SqlQueryCard';
 import { NavLinkButton } from '../NavLinkButton';
+import { copyToClipboard } from '../../utils/sqlHelpers';
 import { extractErrorMessage } from '../../utils/urlState';
 
 export type DetailsTabId = 'overview' | 'plan' | 'blocking' | 'history';
@@ -71,7 +73,80 @@ const getDrawerStyles = (theme: GrafanaTheme2) => ({
     border-radius: ${theme.shape.radius.default};
     min-width: 110px;
   `,
+  contextStrip: css`
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: ${theme.spacing(1)};
+    padding: ${theme.spacing(0.75, 1.25)};
+    margin-bottom: ${theme.spacing(1.5)};
+    background: ${theme.colors.background.secondary};
+    border: 1px solid ${theme.colors.border.weak};
+    border-radius: ${theme.shape.radius.default};
+    font-size: ${theme.typography.bodySmall.fontSize};
+    color: ${theme.colors.text.secondary};
+  `,
+  contextItem: css`
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: ${theme.typography.fontFamilyMonospace};
+    color: ${theme.colors.text.primary};
+  `,
+  contextSep: css`
+    opacity: 0.35;
+  `,
+  idValueRow: css`
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 ${theme.spacing(1)} 0;
+  `,
+  copyIconBtn: css`
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: none;
+    border: none;
+    padding: 2px;
+    border-radius: ${theme.shape.radius.default};
+    color: ${theme.colors.text.secondary};
+    cursor: pointer;
+    flex-shrink: 0;
+
+    &:hover {
+      color: ${theme.colors.text.primary};
+      background: ${theme.colors.action.hover};
+    }
+  `,
 });
+
+const CopyIdButton: React.FC<{ value?: string; label: string }> = ({ value, label }) => {
+  const styles = useStyles2(getDrawerStyles);
+  const [copied, setCopied] = useState(false);
+
+  if (!value) {
+    return null;
+  }
+
+  return (
+    <Tooltip content={copied ? 'Copied!' : `Copy ${label}`}>
+      <button
+        type="button"
+        className={styles.copyIconBtn}
+        aria-label={`Copy ${label}`}
+        onClick={async () => {
+          if (await copyToClipboard(value)) {
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+          }
+        }}
+      >
+        {copied ? <Check size={12} /> : <Copy size={12} />}
+      </button>
+    </Tooltip>
+  );
+};
 
 export const QueryDetailsComponent: React.FC<{
   sampleID: string;
@@ -79,58 +154,78 @@ export const QueryDetailsComponent: React.FC<{
   timeRange: TimeRange;
   server: string;
   initialTab?: DetailsTabId;
+  onTabChange?: (tab: DetailsTabId) => void;
+  navSlot?: React.ReactNode;
   onSelectSample?: (snapId: string, sampleId: string) => void;
-  getSnapshotUrl?: (snapId: string) => string;
-  getQueryMetricsUrl?: (queryHash: string) => string;
+  getSnapshotUrl?: (snapId: string, sampleId?: string) => string;
+  getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
+  getPlanAnalysisUrl?: (queryHash: string, database?: string) => string;
+  getDeadlocksUrl?: (queryHash: string) => string;
 }> = ({
   sampleID,
   snapID,
   timeRange,
   server,
   initialTab = 'overview',
+  onTabChange,
+  navSlot,
   onSelectSample,
   getSnapshotUrl,
   getQueryMetricsUrl,
+  getPlanAnalysisUrl,
+  getDeadlocksUrl,
 }) => {
   const styles = useStyles2(getDrawerStyles);
 
-  const incomingKey = `${snapID}\0${sampleID}\0${initialTab}`;
   const incomingTargetKey = `${snapID}\0${sampleID}`;
   const [navState, setNavState] = useState<{
-    rootKey: string;
+    lastTargetKey: string;
+    lastInitialTab: DetailsTabId;
     activeTarget: { snapId: string; sampleId: string };
     historyStack: Array<{ snapId: string; sampleId: string }>;
     activeTab: DetailsTabId;
     pendingInternalKey: string | null;
   }>({
-    rootKey: incomingKey,
+    lastTargetKey: incomingTargetKey,
+    lastInitialTab: initialTab,
     activeTarget: { snapId: snapID, sampleId: sampleID },
     historyStack: [],
     activeTab: initialTab,
     pendingInternalKey: null,
   });
 
-  // Sync when external selection changes (skip reset when triggered by internal blocking-chain navigation)
-  if (navState.rootKey !== incomingKey) {
+  // Sync when external selection or tab changes (preserve historyStack during internal blocking-chain steps or tab switches)
+  if (navState.lastTargetKey !== incomingTargetKey) {
     if (navState.pendingInternalKey === incomingTargetKey) {
       setNavState((prev) => ({
         ...prev,
-        rootKey: incomingKey,
+        lastTargetKey: incomingTargetKey,
+        lastInitialTab: initialTab,
         pendingInternalKey: null,
       }));
     } else {
       setNavState({
-        rootKey: incomingKey,
+        lastTargetKey: incomingTargetKey,
+        lastInitialTab: initialTab,
         activeTarget: { snapId: snapID, sampleId: sampleID },
         historyStack: [],
         activeTab: initialTab,
         pendingInternalKey: null,
       });
     }
+  } else if (navState.lastInitialTab !== initialTab) {
+    setNavState((prev) => ({
+      ...prev,
+      lastInitialTab: initialTab,
+      activeTab: initialTab,
+    }));
   }
 
   const { activeTarget, historyStack, activeTab } = navState;
-  const setActiveTab = (tab: DetailsTabId) => setNavState((prev) => ({ ...prev, activeTab: tab }));
+  const setActiveTab = (tab: DetailsTabId) => {
+    setNavState((prev) => ({ ...prev, activeTab: tab }));
+    onTabChange?.(tab);
+  };
 
   const [refreshCounter, setRefreshCounter] = useState(0);
   const detailsRequestKey =
@@ -229,6 +324,7 @@ export const QueryDetailsComponent: React.FC<{
     <div>
       <div className={styles.headerBar}>
         <div className={styles.headerActions}>
+          {navSlot}
           {historyStack.length > 0 && (
             <Button size="sm" variant="secondary" onClick={handleBack}>
               <ArrowLeft size={14} />
@@ -238,8 +334,41 @@ export const QueryDetailsComponent: React.FC<{
           {sample?.trace_id && <TempoTraceLink traceId={sample.trace_id} timeRange={timeRange} />}
         </div>
         <div className={styles.headerActions}>
+          {getQueryMetricsUrl && sample?.query_hash && (
+            <NavLinkButton
+              size="sm"
+              variant="secondary"
+              fill="outline"
+              to={getQueryMetricsUrl(sample.query_hash, sample.database)}
+            >
+              <BarChart3 size={13} />
+              <span style={{ marginLeft: 4 }}>Query Profile</span>
+            </NavLinkButton>
+          )}
+          {getPlanAnalysisUrl && sample?.query_hash && (
+            <NavLinkButton
+              size="sm"
+              variant="secondary"
+              fill="outline"
+              to={getPlanAnalysisUrl(sample.query_hash, sample.database)}
+            >
+              <FileSearch size={13} />
+              <span style={{ marginLeft: 4 }}>Plan Analysis</span>
+            </NavLinkButton>
+          )}
+          {getDeadlocksUrl && sample?.query_hash && (
+            <NavLinkButton size="sm" variant="secondary" fill="outline" to={getDeadlocksUrl(sample.query_hash)}>
+              <ShieldAlert size={13} />
+              <span style={{ marginLeft: 4 }}>Deadlocks</span>
+            </NavLinkButton>
+          )}
           {getSnapshotUrl && activeTarget.snapId && (
-            <NavLinkButton size="sm" variant="secondary" fill="outline" to={getSnapshotUrl(activeTarget.snapId)}>
+            <NavLinkButton
+              size="sm"
+              variant="secondary"
+              fill="outline"
+              to={getSnapshotUrl(activeTarget.snapId, activeTarget.sampleId)}
+            >
               <ExternalLink size={13} />
               <span style={{ marginLeft: 4 }}>Open Snapshot</span>
             </NavLinkButton>
@@ -264,6 +393,33 @@ export const QueryDetailsComponent: React.FC<{
 
       {queryDetails && sample && (
         <>
+          <div className={styles.contextStrip}>
+            <span className={styles.contextItem}>
+              <span style={{ opacity: 0.7 }}>DB:</span> {sample.database || '-'}
+            </span>
+            <span className={styles.contextSep}>·</span>
+            <span className={styles.contextItem}>
+              <span style={{ opacity: 0.7 }}>SID:</span> {sample.sid}
+            </span>
+            <span className={styles.contextSep}>·</span>
+            <span className={styles.contextItem}>
+              <span style={{ opacity: 0.7 }}>Wait:</span> {sample.wait_event || 'CPU'}
+            </span>
+            <span className={styles.contextSep}>·</span>
+            <span className={styles.contextItem}>
+              <span style={{ opacity: 0.7 }}>Elapsed:</span> {sample.execution_time || '-'}
+            </span>
+            {sample.query_hash && (
+              <>
+                <span className={styles.contextSep}>·</span>
+                <span className={styles.contextItem}>
+                  <span style={{ opacity: 0.7 }}>Hash:</span> {sample.query_hash}
+                  <CopyIdButton value={sample.query_hash} label="Query Hash" />
+                </span>
+              </>
+            )}
+          </div>
+
           <TabsBar>
             <Tab label="Overview" active={activeTab === 'overview'} onChangeTab={() => setActiveTab('overview')} />
             <Tab
@@ -357,19 +513,39 @@ export const QueryDetailsComponent: React.FC<{
                     <Grid columns={2}>
                       <div>
                         <p className={styles.metaLabel}>Snapshot ID</p>
-                        <p className={styles.metaValue}>{sample.snap_id}</p>
+                        <div className={styles.idValueRow}>
+                          <p className={styles.metaValue} style={{ marginBottom: 0 }}>
+                            {sample.snap_id}
+                          </p>
+                          <CopyIdButton value={sample.snap_id} label="Snapshot ID" />
+                        </div>
                       </div>
                       <div>
                         <p className={styles.metaLabel}>Sample ID</p>
-                        <p className={styles.metaValue}>{sample.sample_id}</p>
+                        <div className={styles.idValueRow}>
+                          <p className={styles.metaValue} style={{ marginBottom: 0 }}>
+                            {sample.sample_id}
+                          </p>
+                          <CopyIdButton value={sample.sample_id} label="Sample ID" />
+                        </div>
                       </div>
                       <div>
                         <p className={styles.metaLabel}>Query Hash</p>
-                        <p className={styles.metaValue}>{sample.query_hash || '-'}</p>
+                        <div className={styles.idValueRow}>
+                          <p className={styles.metaValue} style={{ marginBottom: 0 }}>
+                            {sample.query_hash || '-'}
+                          </p>
+                          <CopyIdButton value={sample.query_hash} label="Query Hash" />
+                        </div>
                       </div>
                       <div>
                         <p className={styles.metaLabel}>SQL Handle</p>
-                        <p className={styles.metaValue}>{sample.sql_handle || '-'}</p>
+                        <div className={styles.idValueRow}>
+                          <p className={styles.metaValue} style={{ marginBottom: 0 }}>
+                            {sample.sql_handle || '-'}
+                          </p>
+                          <CopyIdButton value={sample.sql_handle} label="SQL Handle" />
+                        </div>
                       </div>
                     </Grid>
                   </Card.Description>
@@ -417,7 +593,9 @@ export const QueryDetailsComponent: React.FC<{
                       timeRange={timeRange}
                       initialMetric="execution_count"
                       height={260}
-                      getQueryMetricsUrl={getQueryMetricsUrl}
+                      getQueryMetricsUrl={
+                        getQueryMetricsUrl ? (qh) => getQueryMetricsUrl(qh, sample.database) : undefined
+                      }
                     />
                   ) : (
                     <Alert title="No Query Hash" severity="info">

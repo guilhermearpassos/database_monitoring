@@ -1,6 +1,5 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
-import { config } from '@grafana/runtime';
+import { useHref, useNavigate } from 'react-router-dom';
 import { LinkButton } from '@grafana/ui';
 
 type BaseLinkButtonProps = React.ComponentPropsWithoutRef<typeof LinkButton>;
@@ -12,7 +11,9 @@ export interface NavLinkButtonProps extends Omit<BaseLinkButtonProps, 'href' | '
 }
 
 export function buildAppHref(to: string): string {
-  const subUrl = (config?.appSubUrl || '').replace(/\/+$/, '');
+  const bootSettings = (globalThis as { grafanaBootData?: { settings?: { appSubUrl?: string } } }).grafanaBootData
+    ?.settings;
+  const subUrl = (bootSettings?.appSubUrl || '').replace(/\/+$/, '');
   if (subUrl && to.startsWith('/') && !to.startsWith(`${subUrl}/`)) {
     return `${subUrl}${to}`;
   }
@@ -29,7 +30,8 @@ export const NavLinkButton = React.forwardRef<HTMLAnchorElement, NavLinkButtonPr
   ref
 ) {
   const navigate = useNavigate();
-  const href = buildAppHref(to);
+  const routerHref = useHref(to);
+  const href = buildAppHref(routerHref);
 
   const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     onClick?.(e);

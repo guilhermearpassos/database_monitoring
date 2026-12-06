@@ -1,6 +1,6 @@
 import React from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { of, Subject } from 'rxjs';
 import { getBackendSrv } from '@grafana/runtime';
 import PageOne from './PageOne';
@@ -387,6 +387,161 @@ describe('Table auto-refetch regression on drawer close', () => {
     expect(countFetches('/resources/snapshotSamples')).toBe(1);
   });
 
+  test('Snapshots top-level sample filters and active tab persist when switching between snapshots without re-fetching summaries', async () => {
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((req: { url: string }) => {
+      if (req.url.includes('/resources/snapshotSummaries')) {
+        return of({
+          data: [
+            {
+              id: 'snap-1',
+              timestamp: '2026-11-27T10:00:00Z',
+              connections: 5,
+              blockers: 1,
+              waiters: 1,
+              wait_duration_ms: 1500,
+              connections_by_wait_event: { LCK_M_X: 2 },
+              time_ms_by_wait_event: { LCK_M_X: 1500 },
+            },
+            {
+              id: 'snap-2',
+              timestamp: '2026-11-27T10:01:00Z',
+              connections: 8,
+              blockers: 0,
+              waiters: 0,
+              wait_duration_ms: 400,
+              connections_by_wait_event: { '': 8 },
+              time_ms_by_wait_event: {},
+            },
+          ],
+        });
+      }
+      if (req.url.includes('/resources/snapshotSamples?snapId=snap-1')) {
+        return of({
+          data: [
+            {
+              snap_id: 'snap-1',
+              sample_id: 's1-orders',
+              session_id: '52',
+              database: 'OrdersDB',
+              status: 'suspended',
+              wait_event: 'LCK_M_X',
+              wait_time_ms: 1200,
+              elapsed_ms: 2500,
+              text: 'SELECT * FROM OrdersDB.dbo.Orders',
+              user: 'app_user',
+              program_name: 'OrdersSvc',
+              is_blocked: false,
+              is_blocker: true,
+              blocked_by: '',
+              blocked_sessions: ['53'],
+              query_hash: '0xabc',
+            },
+            {
+              snap_id: 'snap-1',
+              sample_id: 's1-billing',
+              session_id: '54',
+              database: 'BillingDB',
+              status: 'running',
+              wait_event: '',
+              wait_time_ms: 0,
+              elapsed_ms: 300,
+              text: 'SELECT * FROM BillingDB.dbo.Invoices',
+              user: 'billing_user',
+              program_name: 'BillingSvc',
+              is_blocked: false,
+              is_blocker: false,
+              blocked_by: '',
+              blocked_sessions: [],
+              query_hash: '0xdef',
+            },
+          ],
+        });
+      }
+      if (req.url.includes('/resources/snapshotSamples?snapId=snap-2')) {
+        return of({
+          data: [
+            {
+              snap_id: 'snap-2',
+              sample_id: 's2-orders',
+              session_id: '60',
+              database: 'OrdersDB',
+              status: 'running',
+              wait_event: '',
+              wait_time_ms: 0,
+              elapsed_ms: 800,
+              text: 'UPDATE OrdersDB.dbo.Orders SET Status = 2',
+              user: 'app_user',
+              program_name: 'OrdersSvc',
+              is_blocked: false,
+              is_blocker: false,
+              blocked_by: '',
+              blocked_sessions: [],
+              query_hash: '0x999',
+            },
+            {
+              snap_id: 'snap-2',
+              sample_id: 's2-billing',
+              session_id: '61',
+              database: 'BillingDB',
+              status: 'running',
+              wait_event: '',
+              wait_time_ms: 0,
+              elapsed_ms: 200,
+              text: 'SELECT * FROM BillingDB.dbo.Payments',
+              user: 'billing_user',
+              program_name: 'BillingSvc',
+              is_blocked: false,
+              is_blocker: false,
+              blocked_by: '',
+              blocked_sessions: [],
+              query_hash: '0x888',
+            },
+          ],
+        });
+      }
+      return baseImpl(req);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/snapshots?server=sql-prod&db=OrdersDB']}>
+        <Routes>
+          <Route path="/snapshots" element={<PageOne />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByText('1.50 s')).toBeInTheDocument());
+    expect(countFetches('/resources/snapshotSummaries')).toBe(1);
+
+    // Top nav links preserve db=OrdersDB
+    expect(screen.getByRole('link', { name: /Plan Analysis/i }).getAttribute('href')).toContain('db=OrdersDB');
+
+    // Expand snap-1 -> OrdersDB filter from URL is already applied
+    fireEvent.click(screen.getByText('1.50 s').closest('tr')!);
+    await waitFor(() => expect(screen.getByText('SELECT * FROM OrdersDB.dbo.Orders')).toBeInTheDocument());
+    expect(screen.queryByText('SELECT * FROM BillingDB.dbo.Invoices')).not.toBeInTheDocument();
+
+    // Switch to snap-2 -> OrdersDB filter persists automatically without reapplying!
+    fireEvent.click(screen.getByText('400 ms').closest('tr')!);
+    await waitFor(() => expect(screen.getByText('UPDATE OrdersDB.dbo.Orders SET Status = 2')).toBeInTheDocument());
+    expect(screen.queryByText('SELECT * FROM BillingDB.dbo.Payments')).not.toBeInTheDocument();
+
+    // Type top-level sample search filter -> filters snap-2 without refetching summaries
+    fireEvent.change(screen.getByPlaceholderText(/Search SQL, session, user/i), { target: { value: 'Status = 2' } });
+    expect(screen.getByText('UPDATE OrdersDB.dbo.Orders SET Status = 2')).toBeInTheDocument();
+    expect(countFetches('/resources/snapshotSummaries')).toBe(1);
+
+    // Switch back to snap-1 -> search filter still active (hides Orders select), Clear sample filters restores all rows
+    fireEvent.click(screen.getByText('1.50 s').closest('tr')!);
+    await waitFor(() => expect(screen.getByText(/No samples match the current filter/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /Clear sample filters/i }));
+    await waitFor(() => expect(screen.getByText('SELECT * FROM BillingDB.dbo.Invoices')).toBeInTheDocument());
+    expect(screen.getByText('SELECT * FROM OrdersDB.dbo.Orders')).toBeInTheDocument();
+    expect(countFetches('/resources/snapshotSummaries')).toBe(1);
+  });
+
   test('Plan Analysis page does not re-fetch plans when opening/closing details drawer, sorting, or searching', async () => {
     render(
       <MemoryRouter initialEntries={['/plan_analysis?server=sql-prod']}>
@@ -762,5 +917,363 @@ describe('Table auto-refetch regression on drawer close', () => {
     expect(countFetches('/resources/queryPlans?')).toBe(1);
     expect(countFetches('/resources/queryMetricsSeries?')).toBe(1);
     expect(countFetches('/resources/queryMetrics?')).toBe(1);
+
+    // Query Metric drawer header includes View Deadlocks and pre-filtered View Snapshots links
+    const dialog = screen.getByRole('dialog');
+    const dlHref = within(dialog).getByRole('link', { name: /View Deadlocks/i }).getAttribute('href') || '';
+    expect(dlHref).toContain('/deadlocks?');
+    expect(dlHref).toContain('queryHash=0xmetric1');
+
+    const snapsHref = within(dialog).getByRole('link', { name: /View Snapshots/i }).getAttribute('href') || '';
+    expect(snapsHref).toContain('/snapshots?');
+    expect(snapsHref).toContain('db=OrdersDB');
+    expect(snapsHref).toContain('q=0xmetric1');
+  });
+
+  test('Plan Analysis drawer header exposes Query Profile, Deadlocks, and full Snapshot sample links', async () => {
+    render(
+      <MemoryRouter initialEntries={['/plan_analysis?server=sql-prod&snapId=snap-1&sampleId=sample-1']}>
+        <Routes>
+          <Route path="/plan_analysis" element={<PageTwo />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('link', { name: /Query Profile/i })).toBeInTheDocument());
+
+    const profileHref = within(dialog).getByRole('link', { name: /Query Profile/i }).getAttribute('href') || '';
+    expect(profileHref).toContain('/query_metrics?');
+    expect(profileHref).toContain('queryHash=0xabc');
+    expect(profileHref).toContain('queryDb=OrdersDB');
+
+    const deadlocksHref = within(dialog).getByRole('link', { name: /Deadlocks/i }).getAttribute('href') || '';
+    expect(deadlocksHref).toContain('/deadlocks?');
+    expect(deadlocksHref).toContain('queryHash=0xabc');
+
+    const snapshotHref = within(dialog).getByRole('link', { name: /Open Snapshot/i }).getAttribute('href') || '';
+    expect(snapshotHref).toContain('/snapshots?');
+    expect(snapshotHref).toContain('snapId=snap-1');
+    expect(snapshotHref).toContain('sampleId=sample-1');
+  });
+
+  test('Snapshots drawer and sample rows expose Query Profile, Plan Analysis, and Deadlocks links', async () => {
+    render(
+      <MemoryRouter initialEntries={['/snapshots?server=sql-prod&snapId=snap-1&sampleId=sample-1']}>
+        <Routes>
+          <Route path="/snapshots" element={<PageOne />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open Query Profile' })).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    const rowProfileHref = screen.getByRole('link', { name: 'Open Query Profile' }).getAttribute('href') || '';
+    expect(rowProfileHref).toContain('/query_metrics?');
+    expect(rowProfileHref).toContain('queryHash=0xabc');
+    expect(rowProfileHref).toContain('queryDb=OrdersDB');
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('link', { name: /Query Profile/i })).toBeInTheDocument());
+    const planHref = within(dialog).getByRole('link', { name: /Plan Analysis/i }).getAttribute('href') || '';
+    expect(planHref).toContain('/plan_analysis?');
+    expect(planHref).toContain('q=0xabc');
+    expect(planHref).toContain('db=OrdersDB');
+
+    const dlHref = within(dialog).getByRole('link', { name: /Deadlocks/i }).getAttribute('href') || '';
+    expect(dlHref).toContain('/deadlocks?');
+    expect(dlHref).toContain('queryHash=0xabc');
+  });
+
+  test('Deadlocks table rows expose Snapshots (±2m with db) and Victim Query Profile links', async () => {
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((req: { url: string }) => {
+      if (req.url.includes('/resources/deadlocks?')) {
+        return of({
+          data: {
+            deadlocks: [
+              {
+                id: 'dl-link',
+                server: 'sql-prod',
+                timestamp: '2026-11-27T10:18:42Z',
+                xml_hash: 'h1',
+                fingerprint: 'fp1',
+                pattern_occurrences: 1,
+                victim_spid: '64',
+                databases: ['OrdersDB'],
+                victim_query_hashes: ['0xvic1'],
+                max_wait_ms: 1500,
+                processes: [
+                  {
+                    id: 'p1',
+                    is_victim: true,
+                    spid: '64',
+                    ecid: '0',
+                    status: 'suspended',
+                    wait_time_ms: 1500,
+                    wait_resource: 'KEY: 6:1',
+                    lock_mode: 'X',
+                    log_used: 100,
+                    priority: '0',
+                    tran_count: '1',
+                    transaction_name: 'user_transaction',
+                    isolation_level: 'read committed (2)',
+                    client_app: 'App',
+                    host_name: 'host',
+                    login_name: 'sa',
+                    current_db: '6',
+                    current_db_name: 'OrdersDB',
+                    query_hash: '0xvic1',
+                    frames: [],
+                    input_buf: 'UPDATE dbo.Orders SET Status = 1;',
+                    active_sql: 'UPDATE dbo.Orders SET Status = 1;',
+                  },
+                ],
+                resources: [],
+                diagnosis: {
+                  pattern: 'reverse_order',
+                  pattern_label: 'Reverse-Order Lock Cycle',
+                  severity: 'error',
+                  summary: 'Summary',
+                  recommendations: [],
+                  steps: [],
+                },
+                xml_report: '<deadlock/>',
+              },
+            ],
+            total_count: 1,
+            page: 1,
+            page_size: 25,
+            available_databases: ['OrdersDB'],
+          },
+        });
+      }
+      return baseImpl(req);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/deadlocks?server=sql-prod']}>
+        <Routes>
+          <Route path="/deadlocks" element={<PageFour />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open Victim Query Profile' })).toBeInTheDocument());
+    const vicHref = screen.getByRole('link', { name: 'Open Victim Query Profile' }).getAttribute('href') || '';
+    expect(vicHref).toContain('/query_metrics?');
+    expect(vicHref).toContain('queryHash=0xvic1');
+    expect(vicHref).toContain('queryDb=OrdersDB');
+
+    const snapsHref = screen.getByRole('link', { name: 'Open Snapshots around deadlock' }).getAttribute('href') || '';
+    expect(snapsHref).toContain('/snapshots?');
+    expect(snapsHref).toContain('db=OrdersDB');
+    expect(snapsHref).toContain('from=');
+    expect(snapsHref).toContain('to=');
+  });
+
+  test('Clickable KPI cards, badges, and wait bars toggle filters without opening drawers', async () => {
+    // 1. Snapshots: clicking a wait bar segment filters wait event without expanding the row
+    const snapView = render(
+      <MemoryRouter initialEntries={['/snapshots?server=sql-prod']}>
+        <Routes>
+          <Route path="/snapshots" element={<PageOne />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Filter by wait event LCK_M_X' })).toBeInTheDocument());
+    const waitBtn = screen.getByRole('button', { name: 'Filter by wait event LCK_M_X' });
+    fireEvent.click(waitBtn);
+    expect(waitBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(countFetches('/resources/snapshotSamples')).toBe(0);
+    fireEvent.click(waitBtn);
+    expect(waitBtn).toHaveAttribute('aria-pressed', 'false');
+    snapView.unmount();
+
+    // 2. Query Metrics: clicking Flagged / Spilling Queries KPI card filters to flagged queries; clicking issue badge toggles filter without opening drawer
+    const metricsView = render(
+      <MemoryRouter initialEntries={['/query_metrics?server=sql-prod']}>
+        <Routes>
+          <Route path="/query_metrics" element={<PageThree />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByText('SELECT * FROM dbo.BigArchiveTable')).toBeInTheDocument());
+    expect(screen.getByText('SELECT TOP 100 * FROM dbo.Orders ORDER BY CreatedAt DESC')).toBeInTheDocument();
+
+    const flaggedKpi = screen.getByRole('button', { name: /Flagged \/ Spilling Queries/i });
+    fireEvent.click(flaggedKpi);
+    expect(flaggedKpi).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByText('SELECT TOP 100 * FROM dbo.Orders ORDER BY CreatedAt DESC')).not.toBeInTheDocument();
+    expect(screen.getByText('SELECT * FROM dbo.BigArchiveTable')).toBeInTheDocument();
+
+    // Clicking the Spills badge in the row toggles the issue filter without opening the drawer
+    const spillsBadge = screen.getByRole('button', { name: 'Spills', pressed: false });
+    fireEvent.click(spillsBadge);
+    expect(spillsBadge).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    metricsView.unmount();
+
+    // 3. Deadlocks: clicking Most Contested Object KPI sets search query; clicking Pattern badge does not open drawer
+    const dlView = render(
+      <MemoryRouter initialEntries={['/deadlocks?server=sql-prod']}>
+        <Routes>
+          <Route path="/deadlocks" element={<PageFour />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: /Most Contested Object/i })).toBeInTheDocument());
+    const objKpi = screen.getByRole('button', { name: /Most Contested Object/i });
+    fireEvent.click(objKpi);
+    expect((screen.getByPlaceholderText(/Filter by SQL, table/i) as HTMLInputElement).value).toBe('dbo.Inventory');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    dlView.unmount();
+  });
+
+  test('Drawer Prev/Next controls, keyboard shortcuts, tab URL sync, and QueryDetails context strip work seamlessly', async () => {
+    // 1. Query Metrics drawer: Prev/Next buttons + ']' / '[' shortcuts step through sorted rows and tab syncs to URL
+    const { useLocation } = jest.requireActual('react-router-dom');
+    const LocationSpy = () => {
+      const loc = useLocation();
+      return <div data-testid="location-search">{loc.search}</div>;
+    };
+
+    const metricsView = render(
+      <MemoryRouter initialEntries={['/query_metrics?server=sql-prod']}>
+        <Routes>
+          <Route
+            path="/query_metrics"
+            element={
+              <>
+                <LocationSpy />
+                <PageThree />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText('SELECT TOP 100 * FROM dbo.Orders ORDER BY CreatedAt DESC')).toBeInTheDocument()
+    );
+
+    // Open first query
+    fireEvent.click(screen.getByText('SELECT TOP 100 * FROM dbo.Orders ORDER BY CreatedAt DESC').closest('tr')!);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('1 / 2')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Previous query' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Next query' })).not.toBeDisabled();
+
+    // Switch tab -> updates ?tab=plans in URL
+    fireEvent.click(within(dialog).getByRole('tab', { name: /Plans & Diff/i }));
+    expect(screen.getByTestId('location-search').textContent).toContain('tab=plans');
+
+    // Step Next via ']' keyboard shortcut -> moves to 2 / 2 without re-fetching queryMetrics list
+    fireEvent.keyDown(window, { key: ']' });
+    await waitFor(() => expect(within(dialog).getByText('2 / 2')).toBeInTheDocument());
+    expect(screen.getByTestId('location-search').textContent).toContain('queryHash=0xmetric2');
+    expect(countFetches('/resources/queryMetrics?')).toBe(1);
+
+    // Step Back via '[' keyboard shortcut -> returns to 1 / 2
+    fireEvent.keyDown(window, { key: '[' });
+    await waitFor(() => expect(within(dialog).getByText('1 / 2')).toBeInTheDocument());
+    expect(screen.getByTestId('location-search').textContent).toContain('queryHash=0xmetric1');
+    metricsView.unmount();
+
+    // 2. Plan Analysis drawer: context strip stays visible on Execution Plan tab & tab switches sync to URL
+    const planView = render(
+      <MemoryRouter initialEntries={['/plan_analysis?server=sql-prod&snapId=snap-1&sampleId=sample-1']}>
+        <Routes>
+          <Route
+            path="/plan_analysis"
+            element={
+              <>
+                <LocationSpy />
+                <PageTwo />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const planDialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(planDialog).getByRole('button', { name: 'Copy Query Hash' })).toBeInTheDocument());
+    expect(planDialog.textContent).toContain('DB: OrdersDB');
+    expect(planDialog.textContent).toContain('SID: 52');
+
+    // Switch to Overview tab -> syncs ?tab=overview and exposes copy buttons on identifiers
+    fireEvent.click(within(planDialog).getByRole('tab', { name: 'Overview' }));
+    expect(screen.getByTestId('location-search').textContent).toContain('tab=overview');
+    expect(within(planDialog).getByRole('button', { name: 'Copy Snapshot ID' })).toBeInTheDocument();
+    expect(within(planDialog).getByRole('button', { name: 'Copy Sample ID' })).toBeInTheDocument();
+    planView.unmount();
+  });
+
+  test('Deadlocks search input debounces backend requests until settled or Enter is pressed', async () => {
+    render(
+      <MemoryRouter initialEntries={['/deadlocks?server=sql-prod']}>
+        <Routes>
+          <Route path="/deadlocks" element={<PageFour />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByText('UPDATE dbo.Inventory SET Qty = Qty - 1;')).toBeInTheDocument());
+    expect(countFetches('/resources/deadlocks?')).toBe(1);
+    expect(countFetches('/resources/deadlocksSummary?')).toBe(1);
+
+    const searchInput = screen.getByPlaceholderText(/Filter by SQL, table/i);
+    fireEvent.change(searchInput, { target: { value: 'I' } });
+    fireEvent.change(searchInput, { target: { value: 'In' } });
+    fireEvent.change(searchInput, { target: { value: 'Inv' } });
+
+    // Input reflects typing immediately without firing per-keystroke requests
+    expect((searchInput as HTMLInputElement).value).toBe('Inv');
+    expect(countFetches('/resources/deadlocks?')).toBe(1);
+    expect(countFetches('/resources/deadlocksSummary?')).toBe(1);
+
+    // Pressing Enter flushes immediately as a single pair of requests
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await waitFor(() => expect(countFetches('/resources/deadlocks?')).toBe(2));
+    expect(countFetches('/resources/deadlocksSummary?')).toBe(2);
+  });
+
+  test('QuerySamplesPanel renders valid rgba() wait event colors', async () => {
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((req: { url: string }) => {
+      if (req.url.includes('/resources/querySamples?')) {
+        return of({
+          data: {
+            total_samples: 10,
+            wait_events: [{ wait_type: 'LCK_M_X', sample_count: 10, share_pct: 100, avg_wait_ms: 420 }],
+            callers: [],
+            samples: [],
+          },
+        });
+      }
+      if (req.url.includes('/resources/queryPlans?')) {
+        return of({ data: { plans: [] } });
+      }
+      return baseImpl(req);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/query_metrics?server=sql-prod&queryHash=0xmetric1&tab=waits']}>
+        <Routes>
+          <Route path="/query_metrics" element={<PageThree />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    const barSegment = await waitFor(() => {
+      const el = dialog.querySelector('[title="LCK_M_X: 100.0%"]') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(barSegment.style.background).toContain('rgba(');
   });
 });

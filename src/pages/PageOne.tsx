@@ -9,10 +9,13 @@ import {
   Combobox,
   ComboboxOption,
   Drawer,
+  Input,
   LoadingPlaceholder,
+  MultiCombobox,
   RadioButtonGroup,
   Switch,
   TimeRangePicker,
+  Tooltip,
   useStyles2,
 } from '@grafana/ui';
 import {
@@ -25,24 +28,34 @@ import {
   TimeRange,
 } from '@grafana/data';
 import { css } from '@emotion/css';
-import { BarChart3, FileSearch, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import { BarChart3, FileSearch, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
 import { MyGraph } from './graph';
 import { DetailsTabId, QueryDetailsComponent } from '../components/QueryDetails/Details';
+import { DrawerNavControls } from '../components/DrawerNavControls';
 import { NavLinkButton } from '../components/NavLinkButton';
-import { SnapshotSummaryItem } from '../components/Snapshots/types';
-import { SnapshotSortField, SnapshotsTable, SortDirection } from '../components/Snapshots/SnapshotsTable';
+import { SnapshotSampleItem, SnapshotSummaryItem } from '../components/Snapshots/types';
 import {
-  applyTimeRangeToSearchParams,
+  SnapshotSampleFilters,
+  SnapshotSampleTab,
+  SnapshotSortField,
+  SnapshotsTable,
+  SortDirection,
+} from '../components/Snapshots/SnapshotsTable';
+import {
   buildPreservedNavSearch,
   extractErrorMessage,
-  parseTimeRangeFromSearchParams,
-  resolveTimeRange,
+  parseCSVString,
+  setCSVParam,
   setOptionalParam,
   shiftTimeRange,
+  toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
+import { useUrlTimeRange } from '../utils/useUrlTimeRange';
 import { ROUTES } from '../constants';
 import { prefixRoute } from '../utils/utils.routing';
+
+const DEFAULT_SAMPLE_STATUSES = ['background', 'runnable', 'running', 'sleeping', 'suspended'];
 
 const AUTO_REFRESH_OPTIONS: Array<ComboboxOption<number>> = [
   { label: 'Auto-refresh: Off', value: 0 },
@@ -70,15 +83,10 @@ const getStyles = (theme: GrafanaTheme2) => ({
     background: ${theme.colors.background.secondary};
     border: 1px solid ${theme.colors.border.weak};
     border-radius: ${theme.shape.radius.default};
-    padding: ${theme.spacing(1.5, 2)};
+    padding: ${theme.spacing(2)};
     margin-bottom: ${theme.spacing(2)};
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: ${theme.spacing(1.5)};
   `,
-  filterGroup: css`
+  filterGrid: css`
     display: flex;
     align-items: flex-end;
     flex-wrap: wrap;
@@ -88,11 +96,22 @@ const getStyles = (theme: GrafanaTheme2) => ({
     display: flex;
     flex-direction: column;
     gap: 4px;
+    min-width: 170px;
   `,
   filterLabel: css`
     font-size: ${theme.typography.bodySmall.fontSize};
     color: ${theme.colors.text.secondary};
     font-weight: ${theme.typography.fontWeightMedium};
+  `,
+  quickRow: css`
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: ${theme.spacing(1.5)};
+    margin-top: ${theme.spacing(1.5)};
+    padding-top: ${theme.spacing(1.5)};
+    border-top: 1px solid ${theme.colors.border.weak};
   `,
   section: css`
     margin-bottom: ${theme.spacing(2.5)};
@@ -177,6 +196,12 @@ const PageOne = () => {
 
   // URL-derived state
   const selectedServer = searchParams.get('server') || '';
+  const dbParam = searchParams.get('db') || '';
+  const selectedDatabases = useMemo(() => parseCSVString(dbParam), [dbParam]);
+  const sampleStatus = searchParams.get('sampleStatus') || '';
+  const sampleQuery = searchParams.get('q') || '';
+  const onlyLockingSamples = searchParams.get('onlyLocking') === '1';
+  const sampleTab: SnapshotSampleTab = searchParams.get('sampleTab') === 'blocking' ? 'blocking' : 'samples';
   const expandedSnapId = searchParams.get('snapId') || null;
   const drawerSampleId = searchParams.get('sampleId') || '';
   const rawDrawerTab = searchParams.get('tab');
@@ -189,9 +214,29 @@ const PageOne = () => {
   const sortField = (searchParams.get('sort') as SnapshotSortField) || 'timestamp';
   const sortDir: SortDirection = searchParams.get('dir') === 'asc' ? 'asc' : 'desc';
 
-  const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
+  const [discoveredSampleMeta, setDiscoveredSampleMeta] = useState<{
+    server: string;
+    databases: string[];
+    statuses: string[];
+  }>({ server: '', databases: [], statuses: [] });
+  const [visibleSamples, setVisibleSamples] = useState<SnapshotSampleItem[]>([]);
+
   const [autoRefreshMs, setAutoRefreshMs] = useState<number>(0);
   const [refreshCounter, setRefreshCounter] = useState(0);
+
+  const updateParams = useCallback(
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
+      const next = new URLSearchParams(searchParams);
+      mutator(next);
+      if (next.toString() === searchParams.toString()) {
+        return;
+      }
+      setSearchParams(next, { replace: !options?.push });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const { timeRange, handleTimeRangeChange, refreshTimeRange } = useUrlTimeRange(searchParams, updateParams);
 
   const startIso = timeRange.from.toISOString();
   const endIso = timeRange.to.toISOString();
@@ -219,21 +264,9 @@ const PageOne = () => {
   const error = summariesRequestKey && summariesState.key === summariesRequestKey ? summariesState.error : null;
 
   const handleRefresh = useCallback(() => {
-    setTimeRange((prev) => resolveTimeRange(prev));
+    refreshTimeRange();
     setRefreshCounter((c) => c + 1);
-  }, []);
-
-  const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void) => {
-      const next = new URLSearchParams(searchParams);
-      mutator(next);
-      if (next.toString() === searchParams.toString()) {
-        return;
-      }
-      setSearchParams(next, { replace: true });
-    },
-    [searchParams, setSearchParams]
-  );
+  }, [refreshTimeRange]);
 
   // Auto-refresh interval
   useEffect(() => {
@@ -364,6 +397,75 @@ const PageOne = () => {
       .map((w) => ({ label: w, value: w }));
   }, [summaries]);
 
+  const handleDiscoveredSampleMeta = useCallback(
+    (databases: string[], statuses: string[]) => {
+      setDiscoveredSampleMeta((prev) => {
+        if (
+          prev.server === selectedServer &&
+          prev.databases.join('\0') === databases.join('\0') &&
+          prev.statuses.join('\0') === statuses.join('\0')
+        ) {
+          return prev;
+        }
+        return { server: selectedServer, databases, statuses };
+      });
+    },
+    [selectedServer]
+  );
+
+  const dbOptions = useMemo<Array<ComboboxOption<string>>>(() => {
+    const discovered = discoveredSampleMeta.server === selectedServer ? discoveredSampleMeta.databases : [];
+    const merged = new Set([...discovered, ...selectedDatabases]);
+    return Array.from(merged)
+      .sort()
+      .map((db) => ({ label: db, value: db }));
+  }, [discoveredSampleMeta, selectedServer, selectedDatabases]);
+
+  const statusOptions = useMemo<Array<ComboboxOption<string>>>(() => {
+    const discovered = discoveredSampleMeta.server === selectedServer ? discoveredSampleMeta.statuses : [];
+    const merged = new Set([...DEFAULT_SAMPLE_STATUSES, ...discovered, ...(sampleStatus ? [sampleStatus] : [])]);
+    return Array.from(merged)
+      .sort()
+      .map((s) => ({ label: s, value: s }));
+  }, [discoveredSampleMeta, selectedServer, sampleStatus]);
+
+  const sampleFilters = useMemo<SnapshotSampleFilters>(
+    () => ({
+      databases: selectedDatabases,
+      status: sampleStatus,
+      onlyLocking: onlyLockingSamples,
+      text: sampleQuery,
+    }),
+    [selectedDatabases, sampleStatus, onlyLockingSamples, sampleQuery]
+  );
+
+  const handleVisibleSamplesChange = useCallback((samples: SnapshotSampleItem[]) => {
+    setVisibleSamples((prev) => {
+      if (prev.length === samples.length && prev.every((s, i) => s.sample_id === samples[i].sample_id && s.snap_id === samples[i].snap_id)) {
+        return prev;
+      }
+      return samples;
+    });
+  }, []);
+
+  const activeSampleList = useMemo(
+    () => (expandedSnapId ? visibleSamples.filter((s) => s.snap_id === expandedSnapId) : []),
+    [visibleSamples, expandedSnapId]
+  );
+  const currentSampleIndex = useMemo(
+    () => (drawerSampleId ? activeSampleList.findIndex((s) => s.sample_id === drawerSampleId) : -1),
+    [activeSampleList, drawerSampleId]
+  );
+
+  const handleClearSampleFilters = useCallback(() => {
+    updateParams((p) => {
+      p.delete('db');
+      p.delete('sampleStatus');
+      p.delete('onlyLocking');
+      p.delete('q');
+    });
+  }, [updateParams]);
+
   const filteredSummaries = useMemo(() => {
     return summaries.filter((s) => {
       if (onlyBlocking && s.blockers <= 0 && s.waiters <= 0) {
@@ -386,14 +488,6 @@ const PageOne = () => {
     [filteredSummaries, timeRange, chartMetric]
   );
 
-  const handleTimeRangeChange = useCallback(
-    (next: TimeRange) => {
-      setTimeRange(next);
-      updateParams((p) => applyTimeRangeToSearchParams(p, next));
-    },
-    [updateParams]
-  );
-
   const handleSortChange = (field: SnapshotSortField) => {
     updateParams((p) => {
       if (sortField === field) {
@@ -405,7 +499,13 @@ const PageOne = () => {
     });
   };
 
-  const hasFilters = onlyBlocking || Boolean(waitFilter);
+  const hasFilters =
+    onlyBlocking ||
+    Boolean(waitFilter) ||
+    selectedDatabases.length > 0 ||
+    Boolean(sampleStatus) ||
+    onlyLockingSamples ||
+    sampleQuery.length > 0;
 
   return (
     <PluginPage>
@@ -448,9 +548,17 @@ const PageOne = () => {
             value={autoRefreshMs}
             onChange={(opt) => setAutoRefreshMs(opt?.value ?? 0)}
           />
-          <Button variant="secondary" fill="outline" onClick={handleRefresh} disabled={loading}>
-            <RefreshCw size={14} />
-          </Button>
+          <Tooltip content="Refresh">
+            <Button
+              variant="secondary"
+              fill="outline"
+              aria-label="Refresh"
+              onClick={handleRefresh}
+              disabled={loading}
+            >
+              <RefreshCw size={14} />
+            </Button>
+          </Tooltip>
           <TimeRangePicker
             value={timeRange}
             onChange={handleTimeRangeChange}
@@ -473,16 +581,17 @@ const PageOne = () => {
       )}
 
       <div className={styles.filterCard}>
-        <div className={styles.filterGroup}>
+        <div className={styles.filterGrid}>
           <div className={styles.filterField}>
             <span className={styles.filterLabel}>SQL Server Instance</span>
             <Combobox<string>
-              width={28}
+              width={26}
               options={servers}
               value={selectedServer || null}
               onChange={(opt) =>
                 updateParams((p) => {
                   setOptionalParam(p, 'server', opt?.value);
+                  p.delete('db');
                   p.delete('snapId');
                   p.delete('sampleId');
                 })
@@ -493,9 +602,25 @@ const PageOne = () => {
           </div>
 
           <div className={styles.filterField}>
+            <Tooltip content="Filters samples inside every opened snapshot (persists across snapshots and page navigation)">
+              <span className={styles.filterLabel}>Database(s)</span>
+            </Tooltip>
+            <MultiCombobox<string>
+              width={28}
+              options={dbOptions}
+              value={selectedDatabases}
+              onChange={(opts) => updateParams((p) => setCSVParam(p, 'db', opts.map((o) => o.value)))}
+              placeholder={selectedServer ? 'All databases' : 'Select server first'}
+              disabled={!selectedServer}
+              createCustomValue
+              isClearable
+            />
+          </div>
+
+          <div className={styles.filterField}>
             <span className={styles.filterLabel}>Wait Event</span>
             <Combobox<string>
-              width={26}
+              width={24}
               options={waitEventOptions}
               value={waitFilter || null}
               onChange={(opt) => updateParams((p) => setOptionalParam(p, 'wait', opt?.value))}
@@ -505,33 +630,77 @@ const PageOne = () => {
             />
           </div>
 
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', paddingBottom: 6 }}>
-            <Switch
-              value={onlyBlocking}
-              onChange={(e) =>
-                updateParams((p) => setOptionalParam(p, 'onlyBlocking', e.currentTarget.checked ? '1' : null))
-              }
+          <div className={styles.filterField}>
+            <span className={styles.filterLabel}>Sample Status</span>
+            <Combobox<string>
+              width={20}
+              options={statusOptions}
+              value={sampleStatus || null}
+              onChange={(opt) => updateParams((p) => setOptionalParam(p, 'sampleStatus', opt?.value))}
+              placeholder="All statuses"
+              disabled={!selectedServer}
+              createCustomValue
+              isClearable
             />
-            <span>Only snapshots with blockers / waiters</span>
-          </label>
+          </div>
+
+          <div className={styles.filterField} style={{ flex: 1, minWidth: 220 }}>
+            <span className={styles.filterLabel}>Search Samples</span>
+            <Input
+              prefix={<Search size={14} />}
+              value={sampleQuery}
+              onChange={(e) => updateParams((p) => setOptionalParam(p, 'q', e.currentTarget.value))}
+              placeholder="Search SQL, session, user, wait, traceId..."
+              disabled={!selectedServer}
+            />
+          </div>
         </div>
 
-        {hasFilters && (
-          <Button
-            size="sm"
-            variant="secondary"
-            fill="text"
-            onClick={() =>
-              updateParams((p) => {
-                p.delete('onlyBlocking');
-                p.delete('wait');
-              })
-            }
-          >
-            <X size={13} />
-            <span style={{ marginLeft: 4 }}>Clear Filters</span>
-          </Button>
-        )}
+        <div className={styles.quickRow}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <Switch
+                value={onlyBlocking}
+                onChange={(e) =>
+                  updateParams((p) => setOptionalParam(p, 'onlyBlocking', e.currentTarget.checked ? '1' : null))
+                }
+              />
+              <span>Only snapshots with blockers / waiters</span>
+            </label>
+
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <Switch
+                value={onlyLockingSamples}
+                onChange={(e) =>
+                  updateParams((p) => setOptionalParam(p, 'onlyLocking', e.currentTarget.checked ? '1' : null))
+                }
+                disabled={!selectedServer}
+              />
+              <span>Blocking / Blocked samples only</span>
+            </label>
+          </div>
+
+          {hasFilters && (
+            <Button
+              size="sm"
+              variant="secondary"
+              fill="text"
+              onClick={() =>
+                updateParams((p) => {
+                  p.delete('onlyBlocking');
+                  p.delete('wait');
+                  p.delete('db');
+                  p.delete('sampleStatus');
+                  p.delete('onlyLocking');
+                  p.delete('q');
+                })
+              }
+            >
+              <X size={13} />
+              <span style={{ marginLeft: 4 }}>Clear Filters</span>
+            </Button>
+          )}
+        </div>
       </div>
 
       {!selectedServer ? (
@@ -582,6 +751,7 @@ const PageOne = () => {
               <LoadingPlaceholder text="Loading snapshots..." />
             ) : (
               <SnapshotsTable
+                key={selectedServer}
                 summaries={filteredSummaries}
                 sortField={sortField}
                 sortDir={sortDir}
@@ -597,12 +767,36 @@ const PageOne = () => {
                   })
                 }
                 onSelectSample={(snapId, sampleId) =>
-                  updateParams((p) => {
-                    p.set('snapId', snapId);
-                    p.set('sampleId', sampleId);
-                  })
+                  updateParams(
+                    (p) => {
+                      p.set('snapId', snapId);
+                      p.set('sampleId', sampleId);
+                    },
+                    { push: true }
+                  )
                 }
                 timeRange={timeRange}
+                sampleFilters={sampleFilters}
+                sampleTab={sampleTab}
+                onSampleTabChange={(tab) =>
+                  updateParams((p) => setOptionalParam(p, 'sampleTab', tab === 'samples' ? null : tab))
+                }
+                onClearSampleFilters={handleClearSampleFilters}
+                onDiscoveredSampleMeta={handleDiscoveredSampleMeta}
+                activeWaitFilter={waitFilter}
+                onToggleWaitFilter={(w) =>
+                  updateParams((p) => setOptionalParam(p, 'wait', waitFilter === w ? null : w))
+                }
+                onToggleDatabase={(db) => updateParams((p) => toggleCSVParam(p, 'db', db))}
+                onVisibleSamplesChange={handleVisibleSamplesChange}
+                filterKey={`${onlyBlocking ? '1' : '0'}\0${waitFilter}`}
+                getQueryMetricsUrl={(queryHash, database) =>
+                  `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+                    queryHash,
+                    queryDb: database || null,
+                    db: null,
+                  })}`
+                }
               />
             )}
           </div>
@@ -627,14 +821,67 @@ const PageOne = () => {
               timeRange={timeRange}
               server={selectedServer}
               initialTab={drawerInitialTab}
-              onSelectSample={(snapId, sampleId) =>
-                updateParams((p) => {
-                  p.set('snapId', snapId);
-                  p.set('sampleId', sampleId);
-                })
+              onTabChange={(tab) =>
+                updateParams((p) => setOptionalParam(p, 'tab', tab === 'overview' ? null : tab))
               }
-              getQueryMetricsUrl={(queryHash) =>
-                `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`
+              navSlot={
+                <DrawerNavControls
+                  currentIndex={currentSampleIndex}
+                  total={activeSampleList.length}
+                  itemLabel="sample"
+                  onPrev={() => {
+                    const prev = activeSampleList[currentSampleIndex - 1];
+                    if (prev) {
+                      updateParams(
+                        (p) => {
+                          p.set('snapId', prev.snap_id);
+                          p.set('sampleId', prev.sample_id);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                  onNext={() => {
+                    const next = activeSampleList[currentSampleIndex + 1];
+                    if (next) {
+                      updateParams(
+                        (p) => {
+                          p.set('snapId', next.snap_id);
+                          p.set('sampleId', next.sample_id);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                />
+              }
+              onSelectSample={(snapId, sampleId) =>
+                updateParams(
+                  (p) => {
+                    p.set('snapId', snapId);
+                    p.set('sampleId', sampleId);
+                  },
+                  { push: true }
+                )
+              }
+              getQueryMetricsUrl={(queryHash, database) =>
+                `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+                  queryHash,
+                  queryDb: database || null,
+                  db: null,
+                })}`
+              }
+              getPlanAnalysisUrl={(queryHash, database) =>
+                `${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams, {
+                  q: queryHash,
+                  db: database || null,
+                })}`
+              }
+              getDeadlocksUrl={(queryHash) =>
+                `${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams, {
+                  queryHash,
+                  db: null,
+                })}`
               }
             />
           </div>

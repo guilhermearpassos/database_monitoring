@@ -61,7 +61,7 @@ describe('UI utilities', () => {
   });
 
   test('URL time range and preserved navigation helpers round-trip cleanly', () => {
-    const params = new URLSearchParams('server=sql01&from=now-6h&to=now&db=orders_db');
+    const params = new URLSearchParams('server=sql01&from=now-6h&to=now&db=orders_db&onlyLocks=1');
     const tr = parseTimeRangeFromSearchParams(params);
     expect(tr.raw.from).toBe('now-6h');
     expect(tr.raw.to).toBe('now');
@@ -74,7 +74,12 @@ describe('UI utilities', () => {
     const nav = buildPreservedNavSearch(params, { snapId: 'snap-42' });
     expect(nav).toContain('server=sql01');
     expect(nav).toContain('from=now-6h');
+    expect(nav).toContain('db=orders_db');
     expect(nav).toContain('snapId=snap-42');
-    expect(nav).not.toContain('db=orders_db');
+    expect(nav).not.toContain('onlyLocks=1');
+
+    const navWithoutDb = buildPreservedNavSearch(params, { db: null, queryHash: '0x123' });
+    expect(navWithoutDb).not.toContain('db=orders_db');
+    expect(navWithoutDb).toContain('queryHash=0x123');
   });
 });

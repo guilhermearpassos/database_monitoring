@@ -13,27 +13,33 @@ import {
   MultiCombobox,
   Switch,
   TimeRangePicker,
+  Tooltip,
   useStyles2,
 } from '@grafana/ui';
-import { GrafanaTheme2, TimeRange } from '@grafana/data';
+import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
 import { Activity, BarChart3, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
-import { QueryDetailsComponent } from '../components/QueryDetails/Details';
+import { DetailsTabId, QueryDetailsComponent } from '../components/QueryDetails/Details';
+import { DrawerNavControls } from '../components/DrawerNavControls';
 import { NavLinkButton } from '../components/NavLinkButton';
 import { PlanAnalysisItem, PlanAnalysisResponse } from '../components/PlanAnalysis/types';
-import { PlanAnalysisTable, PlanSortField, SortDirection } from '../components/PlanAnalysis/PlanAnalysisTable';
 import {
-  applyTimeRangeToSearchParams,
+  PlanAnalysisTable,
+  PlanSortField,
+  SortDirection,
+  sortPlanAnalysisItems,
+} from '../components/PlanAnalysis/PlanAnalysisTable';
+import {
   buildPreservedNavSearch,
   extractErrorMessage,
   parseCSVString,
-  parseTimeRangeFromSearchParams,
-  resolveTimeRange,
   setCSVParam,
   setOptionalParam,
   shiftTimeRange,
+  toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
+import { useUrlTimeRange } from '../utils/useUrlTimeRange';
 import { ROUTES } from '../constants';
 import { prefixRoute } from '../utils/utils.routing';
 
@@ -106,6 +112,25 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border-radius: ${theme.shape.radius.default};
     padding: ${theme.spacing(1.5, 2)};
   `,
+  kpiCardBtn: css`
+    background: ${theme.colors.background.primary};
+    border: 1px solid ${theme.colors.border.weak};
+    border-radius: ${theme.shape.radius.default};
+    padding: ${theme.spacing(1.5, 2)};
+    text-align: left;
+    width: 100%;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+
+    &:hover {
+      border-color: ${theme.colors.primary.border};
+      background: ${theme.colors.action.hover};
+    }
+  `,
+  kpiCardActive: css`
+    border-color: ${theme.colors.primary.main};
+    background: ${theme.colors.primary.transparent};
+  `,
   kpiLabel: css`
     font-size: ${theme.typography.bodySmall.fontSize};
     color: ${theme.colors.text.secondary};
@@ -147,9 +172,26 @@ const PageTwo = () => {
   const sortDir: SortDirection = searchParams.get('dir') === 'asc' ? 'asc' : 'desc';
   const drawerSnapId = searchParams.get('snapId') || '';
   const drawerSampleId = searchParams.get('sampleId') || '';
+  const rawDrawerTab = searchParams.get('tab');
+  const drawerInitialTab: DetailsTabId =
+    rawDrawerTab === 'overview' || rawDrawerTab === 'blocking' || rawDrawerTab === 'history' ? rawDrawerTab : 'plan';
 
-  const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
   const [refreshCounter, setRefreshCounter] = useState(0);
+
+  const updateParams = useCallback(
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
+      const next = new URLSearchParams(searchParams);
+      mutator(next);
+      if (next.toString() === searchParams.toString()) {
+        return;
+      }
+      setSearchParams(next, { replace: !options?.push });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const { timeRange, handleTimeRangeChange, refreshTimeRange } = useUrlTimeRange(searchParams, updateParams);
+
   const startIso = timeRange.from.toISOString();
   const endIso = timeRange.to.toISOString();
   const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
@@ -183,21 +225,9 @@ const PageTwo = () => {
   const error = plansRequestKey && plansState.key === plansRequestKey ? plansState.error : null;
 
   const handleRefresh = useCallback(() => {
-    setTimeRange((prev) => resolveTimeRange(prev));
+    refreshTimeRange();
     setRefreshCounter((c) => c + 1);
-  }, []);
-
-  const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void) => {
-      const next = new URLSearchParams(searchParams);
-      mutator(next);
-      if (next.toString() === searchParams.toString()) {
-        return;
-      }
-      setSearchParams(next, { replace: true });
-    },
-    [searchParams, setSearchParams]
-  );
+  }, [refreshTimeRange]);
 
   // Load servers for time range
   useEffect(() => {
@@ -342,6 +372,18 @@ const PageTwo = () => {
     });
   }, [plans, onlyWithLocks, searchQuery]);
 
+  const sortedFilteredPlans = useMemo(
+    () => sortPlanAnalysisItems(filteredPlans, sortField, sortDir),
+    [filteredPlans, sortField, sortDir]
+  );
+
+  const currentPlanIndex = useMemo(() => {
+    if (!drawerSnapId || !drawerSampleId) {
+      return -1;
+    }
+    return sortedFilteredPlans.findIndex((p) => p.snap_id === drawerSnapId && p.sample_id === drawerSampleId);
+  }, [sortedFilteredPlans, drawerSnapId, drawerSampleId]);
+
   // KPI summary over currently filtered plans
   const kpis = useMemo(() => {
     let seekPlanCount = 0;
@@ -370,14 +412,6 @@ const PageTwo = () => {
       .sort()
       .map((db) => ({ label: db, value: db }));
   }, [availableDatabases, selectedDatabases]);
-
-  const handleTimeRangeChange = useCallback(
-    (next: TimeRange) => {
-      setTimeRange(next);
-      updateParams((p) => applyTimeRangeToSearchParams(p, next));
-    },
-    [updateParams]
-  );
 
   const handleSortChange = (field: PlanSortField) => {
     updateParams((p) => {
@@ -428,9 +462,17 @@ const PageTwo = () => {
             <ShieldAlert size={14} />
             <span style={{ marginLeft: 6 }}>Deadlocks</span>
           </NavLinkButton>
-          <Button variant="secondary" fill="outline" onClick={handleRefresh} disabled={loading}>
-            <RefreshCw size={14} />
-          </Button>
+          <Tooltip content="Refresh">
+            <Button
+              variant="secondary"
+              fill="outline"
+              aria-label="Refresh"
+              onClick={handleRefresh}
+              disabled={loading}
+            >
+              <RefreshCw size={14} />
+            </Button>
+          </Tooltip>
           <TimeRangePicker
             value={timeRange}
             onChange={handleTimeRangeChange}
@@ -552,24 +594,42 @@ const PageTwo = () => {
               <div className={styles.kpiLabel}>Problematic Plans</div>
               <div className={styles.kpiValue}>{kpis.total}</div>
             </div>
-            <div className={styles.kpiCard}>
+            <button
+              type="button"
+              className={`${styles.kpiCardBtn} ${selectedIssues.includes('seek_plan_convert') ? styles.kpiCardActive : ''}`}
+              aria-pressed={selectedIssues.includes('seek_plan_convert')}
+              title="Click to filter by Seek Plan implicit conversions"
+              onClick={() => updateParams((p) => toggleCSVParam(p, 'issues', 'seek_plan_convert'))}
+            >
               <div className={styles.kpiLabel}>Seek Plan Conversions</div>
               <div className={styles.kpiValue} style={{ color: kpis.seekPlanCount > 0 ? '#e02f44' : undefined }}>
                 {kpis.seekPlanCount}
               </div>
-            </div>
-            <div className={styles.kpiCard}>
+            </button>
+            <button
+              type="button"
+              className={`${styles.kpiCardBtn} ${selectedIssues.includes('missing_index') ? styles.kpiCardActive : ''}`}
+              aria-pressed={selectedIssues.includes('missing_index')}
+              title="Click to filter by Missing Index warnings"
+              onClick={() => updateParams((p) => toggleCSVParam(p, 'issues', 'missing_index'))}
+            >
               <div className={styles.kpiLabel}>Missing Indexes</div>
               <div className={styles.kpiValue} style={{ color: kpis.missingIndexCount > 0 ? '#ff9830' : undefined }}>
                 {kpis.missingIndexCount}
               </div>
-            </div>
-            <div className={styles.kpiCard}>
+            </button>
+            <button
+              type="button"
+              className={`${styles.kpiCardBtn} ${onlyWithLocks ? styles.kpiCardActive : ''}`}
+              aria-pressed={onlyWithLocks}
+              title="Click to toggle plans with related locks"
+              onClick={() => updateParams((p) => setOptionalParam(p, 'onlyLocks', onlyWithLocks ? null : '1'))}
+            >
               <div className={styles.kpiLabel}>Related Lock Events</div>
               <div className={styles.kpiValue} style={{ color: kpis.totalLocks > 0 ? '#e02f44' : undefined }}>
                 {kpis.totalLocks}
               </div>
-            </div>
+            </button>
           </div>
 
           <PlanAnalysisTable
@@ -578,10 +638,13 @@ const PageTwo = () => {
             sortDir={sortDir}
             onSortChange={handleSortChange}
             onSelectPlan={(item) =>
-              updateParams((p) => {
-                p.set('snapId', item.snap_id);
-                p.set('sampleId', item.sample_id);
-              })
+              updateParams(
+                (p) => {
+                  p.set('snapId', item.snap_id);
+                  p.set('sampleId', item.sample_id);
+                },
+                { push: true }
+              )
             }
             getSnapshotUrl={(snapId, sampleId) =>
               `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
@@ -589,9 +652,18 @@ const PageTwo = () => {
                 sampleId,
               })}`
             }
-            getQueryMetricsUrl={(queryHash) =>
-              `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`
+            getQueryMetricsUrl={(queryHash, database) =>
+              `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+                queryHash,
+                queryDb: database || null,
+                db: null,
+              })}`
             }
+            selectedDatabases={selectedDatabases}
+            selectedIssues={selectedIssues}
+            onToggleDatabase={(db) => updateParams((p) => toggleCSVParam(p, 'db', db))}
+            onToggleIssue={(issue) => updateParams((p) => toggleCSVParam(p, 'issues', issue))}
+            filterKey={`${selectedServer}\0${dbParam}\0${issuesParam}\0${onlyWithLocks ? '1' : '0'}\0${searchQuery}`}
             timeRange={timeRange}
           />
         </>
@@ -605,6 +677,7 @@ const PageTwo = () => {
             updateParams((p) => {
               p.delete('snapId');
               p.delete('sampleId');
+              p.delete('tab');
             })
           }
         >
@@ -614,18 +687,66 @@ const PageTwo = () => {
               sampleID={drawerSampleId}
               timeRange={timeRange}
               server={selectedServer}
-              initialTab="plan"
+              initialTab={drawerInitialTab}
+              onTabChange={(tab) => updateParams((p) => setOptionalParam(p, 'tab', tab === 'plan' ? null : tab))}
+              navSlot={
+                <DrawerNavControls
+                  currentIndex={currentPlanIndex}
+                  total={sortedFilteredPlans.length}
+                  itemLabel="plan"
+                  onPrev={() => {
+                    const prev = sortedFilteredPlans[currentPlanIndex - 1];
+                    if (prev) {
+                      updateParams(
+                        (p) => {
+                          p.set('snapId', prev.snap_id);
+                          p.set('sampleId', prev.sample_id);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                  onNext={() => {
+                    const next = sortedFilteredPlans[currentPlanIndex + 1];
+                    if (next) {
+                      updateParams(
+                        (p) => {
+                          p.set('snapId', next.snap_id);
+                          p.set('sampleId', next.sample_id);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                />
+              }
               onSelectSample={(snapId, sampleId) =>
-                updateParams((p) => {
-                  p.set('snapId', snapId);
-                  p.set('sampleId', sampleId);
-                })
+                updateParams(
+                  (p) => {
+                    p.set('snapId', snapId);
+                    p.set('sampleId', sampleId);
+                  },
+                  { push: true }
+                )
               }
-              getSnapshotUrl={(snapId) =>
-                `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, { snapId })}`
+              getSnapshotUrl={(snapId, sampleId) =>
+                `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
+                  snapId,
+                  sampleId: sampleId || null,
+                })}`
               }
-              getQueryMetricsUrl={(queryHash) =>
-                `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`
+              getQueryMetricsUrl={(queryHash, database) =>
+                `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+                  queryHash,
+                  queryDb: database || null,
+                  db: null,
+                })}`
+              }
+              getDeadlocksUrl={(queryHash) =>
+                `${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams, {
+                  queryHash,
+                  db: null,
+                })}`
               }
             />
           </div>

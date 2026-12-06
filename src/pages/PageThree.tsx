@@ -13,9 +13,10 @@ import {
   MultiCombobox,
   Switch,
   TimeRangePicker,
+  Tooltip,
   useStyles2,
 } from '@grafana/ui';
-import { GrafanaTheme2, TimeRange } from '@grafana/data';
+import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
 import { Activity, FileSearch, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
 import {
@@ -27,24 +28,31 @@ import {
   QueryMetricsSortField,
   SortDirection,
 } from '../components/QueryMetrics/types';
-import { QueryMetricsTable } from '../components/QueryMetrics/QueryMetricsTable';
-import { QueryMetricDrawer } from '../components/QueryMetrics/QueryMetricDrawer';
+import { QueryMetricsTable, sortQueryMetricItems } from '../components/QueryMetrics/QueryMetricsTable';
+import { QueryMetricDrawer, QueryMetricDrawerTab } from '../components/QueryMetrics/QueryMetricDrawer';
+import { DrawerNavControls } from '../components/DrawerNavControls';
 import { NavLinkButton } from '../components/NavLinkButton';
 import {
-  applyTimeRangeToSearchParams,
   buildPreservedNavSearch,
   extractErrorMessage,
   parseCSVString,
-  parseTimeRangeFromSearchParams,
-  resolveTimeRange,
   setCSVParam,
   setOptionalParam,
   shiftTimeRange,
+  toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
+import { useUrlTimeRange } from '../utils/useUrlTimeRange';
 import { ROUTES } from '../constants';
 import { prefixRoute } from '../utils/utils.routing';
 import { formatDurationMs } from '../utils/sqlHelpers';
+
+const AUTO_REFRESH_OPTIONS: Array<ComboboxOption<number>> = [
+  { label: 'Auto-refresh: Off', value: 0 },
+  { label: 'Every 10s', value: 10000 },
+  { label: 'Every 30s', value: 30000 },
+  { label: 'Every 1m', value: 60000 },
+];
 
 const ISSUE_OPTIONS: Array<ComboboxOption<string>> = METRIC_ISSUE_FLAGS.map((f) => ({
   label: f.label,
@@ -113,6 +121,25 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border-radius: ${theme.shape.radius.default};
     padding: ${theme.spacing(1.5, 2)};
   `,
+  kpiCardBtn: css`
+    background: ${theme.colors.background.primary};
+    border: 1px solid ${theme.colors.border.weak};
+    border-radius: ${theme.shape.radius.default};
+    padding: ${theme.spacing(1.5, 2)};
+    text-align: left;
+    width: 100%;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+
+    &:hover {
+      border-color: ${theme.colors.primary.border};
+      background: ${theme.colors.action.hover};
+    }
+  `,
+  kpiCardActive: css`
+    border-color: ${theme.colors.primary.main};
+    background: ${theme.colors.primary.transparent};
+  `,
   kpiLabel: css`
     font-size: ${theme.typography.bodySmall.fontSize};
     color: ${theme.colors.text.secondary};
@@ -157,9 +184,32 @@ const PageThree = () => {
   const sortDir: SortDirection = searchParams.get('dir') === 'asc' ? 'asc' : 'desc';
   const selectedQueryHash = searchParams.get('queryHash') || '';
   const selectedQueryDb = searchParams.get('queryDb') || '';
+  const rawDrawerTab = searchParams.get('tab');
+  const drawerTab: QueryMetricDrawerTab =
+    rawDrawerTab === 'plans' ||
+    rawDrawerTab === 'waits' ||
+    rawDrawerTab === 'samples' ||
+    rawDrawerTab === 'deadlocks'
+      ? rawDrawerTab
+      : 'details';
 
-  const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
+  const [autoRefreshMs, setAutoRefreshMs] = useState<number>(0);
   const [refreshCounter, setRefreshCounter] = useState(0);
+
+  const updateParams = useCallback(
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
+      const next = new URLSearchParams(searchParams);
+      mutator(next);
+      if (next.toString() === searchParams.toString()) {
+        return;
+      }
+      setSearchParams(next, { replace: !options?.push });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const { timeRange, handleTimeRangeChange, refreshTimeRange } = useUrlTimeRange(searchParams, updateParams);
+
   const startIso = timeRange.from.toISOString();
   const endIso = timeRange.to.toISOString();
   const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
@@ -191,21 +241,19 @@ const PageThree = () => {
   const error = metricsRequestKey && metricsState.key === metricsRequestKey ? metricsState.error : null;
 
   const handleRefresh = useCallback(() => {
-    setTimeRange((prev) => resolveTimeRange(prev));
+    refreshTimeRange();
     setRefreshCounter((c) => c + 1);
-  }, []);
+  }, [refreshTimeRange]);
 
-  const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void) => {
-      const next = new URLSearchParams(searchParams);
-      mutator(next);
-      if (next.toString() === searchParams.toString()) {
-        return;
-      }
-      setSearchParams(next, { replace: true });
-    },
-    [searchParams, setSearchParams]
-  );
+  useEffect(() => {
+    if (!autoRefreshMs || !selectedServer) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      handleRefresh();
+    }, autoRefreshMs);
+    return () => window.clearInterval(id);
+  }, [autoRefreshMs, selectedServer, handleRefresh]);
 
   useEffect(() => {
     let cancelled = false;
@@ -345,6 +393,26 @@ const PageThree = () => {
     });
   }, [metrics, onlyWithIssues, selectedIssues, minExecs, searchQuery]);
 
+  const sortedFilteredMetrics = useMemo(
+    () => sortQueryMetricItems(filteredMetrics, sortField, sortDir),
+    [filteredMetrics, sortField, sortDir]
+  );
+
+  const currentMetricIndex = useMemo(() => {
+    if (!selectedQueryHash) {
+      return -1;
+    }
+    if (selectedQueryDb) {
+      const exactIdx = sortedFilteredMetrics.findIndex(
+        (m) => m.query_hash === selectedQueryHash && m.database === selectedQueryDb
+      );
+      if (exactIdx >= 0) {
+        return exactIdx;
+      }
+    }
+    return sortedFilteredMetrics.findIndex((m) => m.query_hash === selectedQueryHash);
+  }, [sortedFilteredMetrics, selectedQueryHash, selectedQueryDb]);
+
   const kpis = useMemo(() => {
     let totalExecs = 0;
     let totalCpuMs = 0;
@@ -451,14 +519,6 @@ const PageThree = () => {
     Boolean(directMetricKey) &&
     directMetricState.key !== directMetricKey;
 
-  const handleTimeRangeChange = useCallback(
-    (next: TimeRange) => {
-      setTimeRange(next);
-      updateParams((p) => applyTimeRangeToSearchParams(p, next));
-    },
-    [updateParams]
-  );
-
   const handleAggModeChange = (nextMode: QueryMetricsAggregationMode) => {
     updateParams((p) => {
       setOptionalParam(p, 'agg', nextMode === 'total' ? null : nextMode);
@@ -490,8 +550,11 @@ const PageThree = () => {
       db: item.database || null,
     })}`;
 
-  const getSnapshotsUrl = () =>
-    `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams)}`;
+  const getSnapshotsUrl = (item: QueryMetricItem) =>
+    `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
+      db: item.database || null,
+      q: item.query_hash || null,
+    })}`;
 
   const getSnapshotSampleUrl = (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') =>
     `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
@@ -549,9 +612,23 @@ const PageThree = () => {
             <ShieldAlert size={14} />
             <span style={{ marginLeft: 6 }}>Deadlocks</span>
           </NavLinkButton>
-          <Button variant="secondary" fill="outline" onClick={handleRefresh} disabled={loading}>
-            <RefreshCw size={14} />
-          </Button>
+          <Combobox<number>
+            width={20}
+            options={AUTO_REFRESH_OPTIONS}
+            value={autoRefreshMs}
+            onChange={(opt) => setAutoRefreshMs(opt?.value ?? 0)}
+          />
+          <Tooltip content="Refresh">
+            <Button
+              variant="secondary"
+              fill="outline"
+              aria-label="Refresh"
+              onClick={handleRefresh}
+              disabled={loading}
+            >
+              <RefreshCw size={14} />
+            </Button>
+          </Tooltip>
           <TimeRangePicker
             value={timeRange}
             onChange={handleTimeRangeChange}
@@ -700,12 +777,18 @@ const PageThree = () => {
               <div className={styles.kpiLabel}>Total Logical Reads</div>
               <div className={styles.kpiValue}>{kpis.totalReads.toLocaleString()}</div>
             </div>
-            <div className={styles.kpiCard}>
+            <button
+              type="button"
+              className={`${styles.kpiCardBtn} ${onlyWithIssues ? styles.kpiCardActive : ''}`}
+              aria-pressed={onlyWithIssues}
+              title="Click to toggle queries with detected issues"
+              onClick={() => updateParams((p) => setOptionalParam(p, 'onlyIssues', onlyWithIssues ? null : '1'))}
+            >
               <div className={styles.kpiLabel}>Flagged / Spilling Queries</div>
               <div className={styles.kpiValue} style={{ color: kpis.spillQueries > 0 ? '#e02f44' : undefined }}>
                 {kpis.flaggedQueries} / {kpis.spillQueries}
               </div>
-            </div>
+            </button>
           </div>
 
           <QueryMetricsTable
@@ -716,13 +799,21 @@ const PageThree = () => {
             sortDir={sortDir}
             onSortChange={handleSortChange}
             onSelectMetric={(item) =>
-              updateParams((p) => {
-                p.set('queryHash', item.query_hash);
-                setOptionalParam(p, 'queryDb', item.database || null);
-              })
+              updateParams(
+                (p) => {
+                  p.set('queryHash', item.query_hash);
+                  setOptionalParam(p, 'queryDb', item.database || null);
+                },
+                { push: true }
+              )
             }
             getPlanAnalysisUrl={getPlanAnalysisUrl}
             getSnapshotsUrl={getSnapshotsUrl}
+            selectedDatabases={selectedDatabases}
+            selectedIssues={selectedIssues}
+            onToggleDatabase={(db) => updateParams((p) => toggleCSVParam(p, 'db', db))}
+            onToggleIssue={(issue) => updateParams((p) => toggleCSVParam(p, 'issues', issue))}
+            filterKey={`${selectedServer}\0${dbParam}\0${issuesParam}\0${onlyWithIssues ? '1' : '0'}\0${minExecs}\0${searchQuery}`}
           />
         </>
       )}
@@ -735,6 +826,7 @@ const PageThree = () => {
             updateParams((p) => {
               p.delete('queryHash');
               p.delete('queryDb');
+              p.delete('tab');
             })
           }
         >
@@ -746,6 +838,39 @@ const PageThree = () => {
               metricLoading={metricSummaryLoading}
               server={selectedServer}
               timeRange={timeRange}
+              activeTab={drawerTab}
+              onTabChange={(tab) => updateParams((p) => setOptionalParam(p, 'tab', tab === 'details' ? null : tab))}
+              navSlot={
+                <DrawerNavControls
+                  currentIndex={currentMetricIndex}
+                  total={sortedFilteredMetrics.length}
+                  itemLabel="query"
+                  onPrev={() => {
+                    const prev = sortedFilteredMetrics[currentMetricIndex - 1];
+                    if (prev) {
+                      updateParams(
+                        (p) => {
+                          p.set('queryHash', prev.query_hash);
+                          setOptionalParam(p, 'queryDb', prev.database || null);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                  onNext={() => {
+                    const next = sortedFilteredMetrics[currentMetricIndex + 1];
+                    if (next) {
+                      updateParams(
+                        (p) => {
+                          p.set('queryHash', next.query_hash);
+                          setOptionalParam(p, 'queryDb', next.database || null);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                />
+              }
               getPlanAnalysisUrl={getPlanAnalysisUrl}
               getSnapshotsUrl={getSnapshotsUrl}
               getSnapshotSampleUrl={getSnapshotSampleUrl}

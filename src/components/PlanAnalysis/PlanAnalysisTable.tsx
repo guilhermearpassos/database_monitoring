@@ -96,6 +96,17 @@ const getStyles = (theme: GrafanaTheme2) => ({
     font-weight: ${theme.typography.fontWeightMedium};
     white-space: nowrap;
   `,
+  clickableBadge: css`
+    cursor: pointer;
+    transition: filter 0.12s ease, box-shadow 0.12s ease;
+
+    &:hover {
+      filter: brightness(1.1);
+    }
+  `,
+  badgeActive: css`
+    box-shadow: 0 0 0 1.5px ${theme.colors.primary.main};
+  `,
   tagError: css`
     background: ${theme.colors.error.transparent};
     color: ${theme.colors.error.text};
@@ -117,6 +128,7 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border-radius: ${theme.shape.radius.default};
     background: ${theme.colors.background.secondary};
     border: 1px solid ${theme.colors.border.weak};
+    color: ${theme.colors.text.primary};
     font-family: ${theme.typography.fontFamilyMonospace};
     font-size: 11px;
     white-space: nowrap;
@@ -174,6 +186,14 @@ const getStyles = (theme: GrafanaTheme2) => ({
     background: ${theme.colors.background.secondary};
     font-size: ${theme.typography.bodySmall.fontSize};
   `,
+  pageSizeSelect: css`
+    padding: 2px 6px;
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.primary};
+    color: ${theme.colors.text.primary};
+    border: 1px solid ${theme.colors.border.medium};
+    font-size: ${theme.typography.bodySmall.fontSize};
+  `,
   emptyState: css`
     padding: ${theme.spacing(5)};
     text-align: center;
@@ -189,6 +209,33 @@ function escapeCSV(val: string | number): string {
   return s;
 }
 
+export function sortPlanAnalysisItems(
+  plans: PlanAnalysisItem[],
+  sortField: PlanSortField,
+  sortDir: SortDirection
+): PlanAnalysisItem[] {
+  const copy = [...plans];
+  const dir = sortDir === 'asc' ? 1 : -1;
+  copy.sort((a, b) => {
+    switch (sortField) {
+      case 'related_lock_count':
+        return (a.related_lock_count - b.related_lock_count) * dir || b.occurrences - a.occurrences;
+      case 'occurrences':
+        return (a.occurrences - b.occurrences) * dir;
+      case 'issue_count':
+        return (a.issue_count - b.issue_count) * dir;
+      case 'max_impact':
+        return (a.max_impact - b.max_impact) * dir;
+      case 'database':
+        return a.database.localeCompare(b.database) * dir;
+      case 'last_snap_time':
+      default:
+        return (new Date(a.last_snap_time).getTime() - new Date(b.last_snap_time).getTime()) * dir;
+    }
+  });
+  return copy;
+}
+
 export const PlanAnalysisTable: React.FC<{
   plans: PlanAnalysisItem[];
   sortField: PlanSortField;
@@ -196,36 +243,45 @@ export const PlanAnalysisTable: React.FC<{
   onSortChange: (field: PlanSortField) => void;
   onSelectPlan: (item: PlanAnalysisItem) => void;
   getSnapshotUrl: (snapId: string, sampleId: string) => string;
-  getQueryMetricsUrl?: (queryHash: string) => string;
+  getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
+  selectedDatabases?: string[];
+  selectedIssues?: string[];
+  onToggleDatabase?: (db: string) => void;
+  onToggleIssue?: (issue: string) => void;
+  filterKey?: string;
   timeRange: TimeRange;
-}> = ({ plans, sortField, sortDir, onSortChange, onSelectPlan, getSnapshotUrl, getQueryMetricsUrl, timeRange }) => {
+}> = ({
+  plans,
+  sortField,
+  sortDir,
+  onSortChange,
+  onSelectPlan,
+  getSnapshotUrl,
+  getQueryMetricsUrl,
+  selectedDatabases = [],
+  selectedIssues = [],
+  onToggleDatabase,
+  onToggleIssue,
+  filterKey = '',
+  timeRange,
+}) => {
   const styles = useStyles2(getStyles);
-  const [page, setPage] = useState(1);
+  const [pageState, setPageState] = useState<{ filterKey: string; page: number }>({ filterKey, page: 1 });
+  const page = pageState.filterKey === filterKey ? pageState.page : 1;
+  const setPage = (updater: number | ((prev: number) => number)) => {
+    setPageState((prev) => {
+      const cur = prev.filterKey === filterKey ? prev.page : 1;
+      const next = typeof updater === 'function' ? updater(cur) : updater;
+      return { filterKey, page: next };
+    });
+  };
   const [pageSize, setPageSize] = useState(25);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const sortedPlans = useMemo(() => {
-    const copy = [...plans];
-    const dir = sortDir === 'asc' ? 1 : -1;
-    copy.sort((a, b) => {
-      switch (sortField) {
-        case 'related_lock_count':
-          return (a.related_lock_count - b.related_lock_count) * dir || b.occurrences - a.occurrences;
-        case 'occurrences':
-          return (a.occurrences - b.occurrences) * dir;
-        case 'issue_count':
-          return (a.issue_count - b.issue_count) * dir;
-        case 'max_impact':
-          return (a.max_impact - b.max_impact) * dir;
-        case 'database':
-          return a.database.localeCompare(b.database) * dir;
-        case 'last_snap_time':
-        default:
-          return (new Date(a.last_snap_time).getTime() - new Date(b.last_snap_time).getTime()) * dir;
-      }
-    });
-    return copy;
-  }, [plans, sortField, sortDir]);
+  const sortedPlans = useMemo(
+    () => sortPlanAnalysisItems(plans, sortField, sortDir),
+    [plans, sortField, sortDir]
+  );
 
   const totalPages = Math.max(1, Math.ceil(sortedPlans.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -312,12 +368,12 @@ export const PlanAnalysisTable: React.FC<{
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             Rows:
             <select
+              className={styles.pageSizeSelect}
               value={pageSize}
               onChange={(e) => {
                 setPageSize(Number(e.target.value));
                 setPage(1);
               }}
-              style={{ padding: '2px 6px', borderRadius: 3 }}
             >
               <option value={25}>25</option>
               <option value={50}>50</option>
@@ -386,6 +442,27 @@ export const PlanAnalysisTable: React.FC<{
                             : meta.severity === 'warning'
                               ? styles.tagWarning
                               : styles.tagInfo;
+                        const isActive = selectedIssues.includes(tag);
+                        if (onToggleIssue) {
+                          return (
+                            <Tooltip
+                              key={tag}
+                              content={`${meta.description} — ${isActive ? 'Click to clear filter' : 'Click to filter by issue'}`}
+                            >
+                              <button
+                                type="button"
+                                className={`${styles.tagBadge} ${cls} ${styles.clickableBadge} ${isActive ? styles.badgeActive : ''}`}
+                                aria-pressed={isActive}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleIssue(tag);
+                                }}
+                              >
+                                {meta.shortLabel}
+                              </button>
+                            </Tooltip>
+                          );
+                        }
                         return (
                           <Tooltip key={tag} content={meta.description}>
                             <span className={`${styles.tagBadge} ${cls}`}>{meta.shortLabel}</span>
@@ -395,7 +472,31 @@ export const PlanAnalysisTable: React.FC<{
                     </div>
                   </td>
                   <td>
-                    <span className={styles.dbBadge}>{item.database || '-'}</span>
+                    {item.database && onToggleDatabase ? (
+                      <Tooltip
+                        content={
+                          selectedDatabases.includes(item.database)
+                            ? `Click to remove ${item.database} filter`
+                            : `Click to filter by ${item.database}`
+                        }
+                      >
+                        <button
+                          type="button"
+                          className={`${styles.dbBadge} ${styles.clickableBadge} ${
+                            selectedDatabases.includes(item.database) ? styles.badgeActive : ''
+                          }`}
+                          aria-pressed={selectedDatabases.includes(item.database)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleDatabase(item.database);
+                          }}
+                        >
+                          {item.database}
+                        </button>
+                      </Tooltip>
+                    ) : (
+                      <span className={styles.dbBadge}>{item.database || '-'}</span>
+                    )}
                   </td>
                   <td>
                     <div className={styles.queryPreview} title={item.text}>
@@ -450,7 +551,8 @@ export const PlanAnalysisTable: React.FC<{
                             size="sm"
                             variant="secondary"
                             fill="outline"
-                            to={getQueryMetricsUrl(item.query_hash)}
+                            aria-label="Open Query Profile"
+                            to={getQueryMetricsUrl(item.query_hash, item.database)}
                           >
                             <BarChart3 size={12} />
                           </NavLinkButton>

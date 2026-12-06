@@ -9,7 +9,7 @@ import { SqlQueryCard } from '../SqlQueryCard';
 import { NavLinkButton } from '../NavLinkButton';
 import { copyToClipboard, downloadTextFile } from '../../utils/sqlHelpers';
 
-type DrawerTabId = 'graph' | 'processes' | 'resources' | 'xml';
+export type DeadlockDrawerTab = 'graph' | 'processes' | 'resources' | 'xml';
 
 const getStyles = (theme: GrafanaTheme2) => ({
   headerActions: css`
@@ -201,12 +201,28 @@ const getStyles = (theme: GrafanaTheme2) => ({
 
 export const DeadlockDrawer: React.FC<{
   deadlock: DeadlockItem;
-  getSnapshotsAroundUrl: (timestampIso: string) => string;
+  activeTab?: DeadlockDrawerTab;
+  onTabChange?: (tab: DeadlockDrawerTab) => void;
+  navSlot?: React.ReactNode;
+  getSnapshotsAroundUrl: (timestampIso: string, database?: string) => string;
   getPlanAnalysisUrl: (database?: string, queryHash?: string) => string;
   getQueryMetricsUrl: (database?: string, queryHash?: string) => string;
-}> = ({ deadlock, getSnapshotsAroundUrl, getPlanAnalysisUrl, getQueryMetricsUrl }) => {
+}> = ({
+  deadlock,
+  activeTab: controlledTab,
+  onTabChange,
+  navSlot,
+  getSnapshotsAroundUrl,
+  getPlanAnalysisUrl,
+  getQueryMetricsUrl,
+}) => {
   const styles = useStyles2(getStyles);
-  const [activeTab, setActiveTab] = useState<DrawerTabId>('graph');
+  const [localTab, setLocalTab] = useState<DeadlockDrawerTab>('graph');
+  const activeTab = controlledTab ?? localTab;
+  const setActiveTab = (tab: DeadlockDrawerTab) => {
+    setLocalTab(tab);
+    onTabChange?.(tab);
+  };
   const [copiedXml, setCopiedXml] = useState(false);
 
   const procById = useMemo(() => {
@@ -238,6 +254,7 @@ export const DeadlockDrawer: React.FC<{
     <div>
       <div className={styles.headerActions}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {navSlot}
           <span className={`${styles.badge} ${styles.badgeError}`}>
             {deadlock.diagnosis?.pattern_label || 'Deadlock'}
           </span>
@@ -252,7 +269,12 @@ export const DeadlockDrawer: React.FC<{
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <NavLinkButton size="sm" variant="secondary" fill="outline" to={getSnapshotsAroundUrl(deadlock.timestamp)}>
+          <NavLinkButton
+            size="sm"
+            variant="secondary"
+            fill="outline"
+            to={getSnapshotsAroundUrl(deadlock.timestamp, primaryDb)}
+          >
             <Activity size={13} />
             <span style={{ marginLeft: 5 }}>Snapshots (±2m)</span>
           </NavLinkButton>
