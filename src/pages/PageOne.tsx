@@ -760,6 +760,13 @@ const PageOne = () => {
                 }
                 onClearSampleFilters={handleClearSampleFilters}
                 onDiscoveredSampleMeta={handleDiscoveredSampleMeta}
+                getQueryMetricsUrl={(queryHash, database) =>
+                  `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+                    queryHash,
+                    queryDb: database || null,
+                    db: null,
+                  })}`
+                }
               />
             )}
           </div>
@@ -790,8 +797,24 @@ const PageOne = () => {
                   p.set('sampleId', sampleId);
                 })
               }
-              getQueryMetricsUrl={(queryHash) =>
-                `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`
+              getQueryMetricsUrl={(queryHash, database) =>
+                `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+                  queryHash,
+                  queryDb: database || null,
+                  db: null,
+                })}`
+              }
+              getPlanAnalysisUrl={(queryHash, database) =>
+                `${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams, {
+                  q: queryHash,
+                  db: database || null,
+                })}`
+              }
+              getDeadlocksUrl={(queryHash) =>
+                `${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams, {
+                  queryHash,
+                  db: null,
+                })}`
               }
             />
           </div>

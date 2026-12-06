@@ -370,6 +370,19 @@ export const QueryMetricDrawer: React.FC<{
             <Activity size={13} />
             <span style={{ marginLeft: 6 }}>View Snapshots</span>
           </NavLinkButton>
+          {getDeadlocksUrl && resolvedQueryHash && (
+            <NavLinkButton
+              size="sm"
+              variant={queryDeadlocks.length > 0 ? 'destructive' : 'secondary'}
+              fill="outline"
+              to={getDeadlocksUrl(resolvedQueryHash)}
+            >
+              <ShieldAlert size={13} />
+              <span style={{ marginLeft: 6 }}>
+                View Deadlocks{queryDeadlocks.length > 0 ? ` (${queryDeadlocks.length})` : ''}
+              </span>
+            </NavLinkButton>
+          )}
         </div>
         {resolvedQueryHash && (
           <div className={styles.hashBadge}>

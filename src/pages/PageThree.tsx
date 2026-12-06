@@ -490,8 +490,11 @@ const PageThree = () => {
       db: item.database || null,
     })}`;
 
-  const getSnapshotsUrl = () =>
-    `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams)}`;
+  const getSnapshotsUrl = (item: QueryMetricItem) =>
+    `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
+      db: item.database || null,
+      q: item.query_hash || null,
+    })}`;
 
   const getSnapshotSampleUrl = (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') =>
     `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {

@@ -201,7 +201,7 @@ const getStyles = (theme: GrafanaTheme2) => ({
 
 export const DeadlockDrawer: React.FC<{
   deadlock: DeadlockItem;
-  getSnapshotsAroundUrl: (timestampIso: string) => string;
+  getSnapshotsAroundUrl: (timestampIso: string, database?: string) => string;
   getPlanAnalysisUrl: (database?: string, queryHash?: string) => string;
   getQueryMetricsUrl: (database?: string, queryHash?: string) => string;
 }> = ({ deadlock, getSnapshotsAroundUrl, getPlanAnalysisUrl, getQueryMetricsUrl }) => {
@@ -252,7 +252,12 @@ export const DeadlockDrawer: React.FC<{
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <NavLinkButton size="sm" variant="secondary" fill="outline" to={getSnapshotsAroundUrl(deadlock.timestamp)}>
+          <NavLinkButton
+            size="sm"
+            variant="secondary"
+            fill="outline"
+            to={getSnapshotsAroundUrl(deadlock.timestamp, primaryDb)}
+          >
             <Activity size={13} />
             <span style={{ marginLeft: 5 }}>Snapshots (±2m)</span>
           </NavLinkButton>

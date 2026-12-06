@@ -589,8 +589,12 @@ const PageTwo = () => {
                 sampleId,
               })}`
             }
-            getQueryMetricsUrl={(queryHash) =>
-              `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`
+            getQueryMetricsUrl={(queryHash, database) =>
+              `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+                queryHash,
+                queryDb: database || null,
+                db: null,
+              })}`
             }
             timeRange={timeRange}
           />
@@ -621,11 +625,24 @@ const PageTwo = () => {
                   p.set('sampleId', sampleId);
                 })
               }
-              getSnapshotUrl={(snapId) =>
-                `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, { snapId })}`
+              getSnapshotUrl={(snapId, sampleId) =>
+                `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
+                  snapId,
+                  sampleId: sampleId || null,
+                })}`
               }
-              getQueryMetricsUrl={(queryHash) =>
-                `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, { queryHash })}`
+              getQueryMetricsUrl={(queryHash, database) =>
+                `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+                  queryHash,
+                  queryDb: database || null,
+                  db: null,
+                })}`
+              }
+              getDeadlocksUrl={(queryHash) =>
+                `${prefixRoute(ROUTES.Deadlocks)}${buildPreservedNavSearch(searchParams, {
+                  queryHash,
+                  db: null,
+                })}`
               }
             />
           </div>

@@ -12,12 +12,13 @@ import {
   useStyles2,
 } from '@grafana/ui';
 import { lastValueFrom, Observable } from 'rxjs';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronRight, Clock, Lock, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, BarChart3, ChevronDown, ChevronRight, Clock, Lock, X } from 'lucide-react';
 import { SnapshotSampleItem, SnapshotSummaryItem } from './types';
 import { buildBlockingTrees, SnapshotBlockingTree } from './SnapshotBlockingTree';
 import { formatDurationMs } from '../../utils/sqlHelpers';
 import { getWaitEventColor } from '../../utils/wait_event_colors';
 import { TempoTraceLink } from '../TempoTraceLink';
+import { NavLinkButton } from '../NavLinkButton';
 import { extractErrorMessage } from '../../utils/urlState';
 
 export type SnapshotSortField = 'timestamp' | 'connections' | 'blockers' | 'waiters' | 'wait_duration_ms';
@@ -258,6 +259,7 @@ const ExpandedSnapshotPanel: React.FC<{
   activeTab: SnapshotSampleTab;
   onChangeTab: (tab: SnapshotSampleTab) => void;
   onClearSampleFilters?: () => void;
+  getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
 }> = ({
   samples,
   loading,
@@ -269,6 +271,7 @@ const ExpandedSnapshotPanel: React.FC<{
   activeTab,
   onChangeTab,
   onClearSampleFilters,
+  getQueryMetricsUrl,
 }) => {
   const styles = useStyles2(getStyles);
 
@@ -385,12 +388,13 @@ const ExpandedSnapshotPanel: React.FC<{
                   <th>Trace</th>
                   <th>User</th>
                   <th>SQL Query</th>
+                  {getQueryMetricsUrl && <th>Actions</th>}
                 </tr>
               </thead>
               <tbody>
                 {filteredSamples.length === 0 ? (
                   <tr>
-                    <td colSpan={9} style={{ textAlign: 'center', padding: 20, opacity: 0.7 }}>
+                    <td colSpan={getQueryMetricsUrl ? 10 : 9} style={{ textAlign: 'center', padding: 20, opacity: 0.7 }}>
                       No samples match the current filter.
                     </td>
                   </tr>
@@ -426,6 +430,25 @@ const ExpandedSnapshotPanel: React.FC<{
                           {s.text}
                         </div>
                       </td>
+                      {getQueryMetricsUrl && (
+                        <td onClick={(e) => e.stopPropagation()} style={{ whiteSpace: 'nowrap' }}>
+                          {s.query_hash ? (
+                            <Tooltip content="Open Query Profile (Query Metrics)">
+                              <NavLinkButton
+                                size="sm"
+                                variant="secondary"
+                                fill="outline"
+                                aria-label="Open Query Profile"
+                                to={getQueryMetricsUrl(s.query_hash, s.database)}
+                              >
+                                <BarChart3 size={12} />
+                              </NavLinkButton>
+                            </Tooltip>
+                          ) : (
+                            <span style={{ opacity: 0.4 }}>-</span>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   ))
                 )}
@@ -452,6 +475,7 @@ export const SnapshotsTable: React.FC<{
   onSampleTabChange: (tab: SnapshotSampleTab) => void;
   onClearSampleFilters?: () => void;
   onDiscoveredSampleMeta?: (databases: string[], statuses: string[]) => void;
+  getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
 }> = ({
   summaries,
   sortField,
@@ -466,6 +490,7 @@ export const SnapshotsTable: React.FC<{
   onSampleTabChange,
   onClearSampleFilters,
   onDiscoveredSampleMeta,
+  getQueryMetricsUrl,
 }) => {
   const styles = useStyles2(getStyles);
   const [page, setPage] = useState(1);
@@ -731,6 +756,7 @@ export const SnapshotsTable: React.FC<{
                           activeTab={sampleTab}
                           onChangeTab={onSampleTabChange}
                           onClearSampleFilters={onClearSampleFilters}
+                          getQueryMetricsUrl={getQueryMetricsUrl}
                         />
                       </td>
                     </tr>

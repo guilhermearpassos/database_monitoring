@@ -1,6 +1,6 @@
 import React from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { of, Subject } from 'rxjs';
 import { getBackendSrv } from '@grafana/runtime';
 import PageOne from './PageOne';
@@ -917,5 +917,157 @@ describe('Table auto-refetch regression on drawer close', () => {
     expect(countFetches('/resources/queryPlans?')).toBe(1);
     expect(countFetches('/resources/queryMetricsSeries?')).toBe(1);
     expect(countFetches('/resources/queryMetrics?')).toBe(1);
+
+    // Query Metric drawer header includes View Deadlocks and pre-filtered View Snapshots links
+    const dialog = screen.getByRole('dialog');
+    const dlHref = within(dialog).getByRole('link', { name: /View Deadlocks/i }).getAttribute('href') || '';
+    expect(dlHref).toContain('/deadlocks?');
+    expect(dlHref).toContain('queryHash=0xmetric1');
+
+    const snapsHref = within(dialog).getByRole('link', { name: /View Snapshots/i }).getAttribute('href') || '';
+    expect(snapsHref).toContain('/snapshots?');
+    expect(snapsHref).toContain('db=OrdersDB');
+    expect(snapsHref).toContain('q=0xmetric1');
+  });
+
+  test('Plan Analysis drawer header exposes Query Profile, Deadlocks, and full Snapshot sample links', async () => {
+    render(
+      <MemoryRouter initialEntries={['/plan_analysis?server=sql-prod&snapId=snap-1&sampleId=sample-1']}>
+        <Routes>
+          <Route path="/plan_analysis" element={<PageTwo />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('link', { name: /Query Profile/i })).toBeInTheDocument());
+
+    const profileHref = within(dialog).getByRole('link', { name: /Query Profile/i }).getAttribute('href') || '';
+    expect(profileHref).toContain('/query_metrics?');
+    expect(profileHref).toContain('queryHash=0xabc');
+    expect(profileHref).toContain('queryDb=OrdersDB');
+
+    const deadlocksHref = within(dialog).getByRole('link', { name: /Deadlocks/i }).getAttribute('href') || '';
+    expect(deadlocksHref).toContain('/deadlocks?');
+    expect(deadlocksHref).toContain('queryHash=0xabc');
+
+    const snapshotHref = within(dialog).getByRole('link', { name: /Open Snapshot/i }).getAttribute('href') || '';
+    expect(snapshotHref).toContain('/snapshots?');
+    expect(snapshotHref).toContain('snapId=snap-1');
+    expect(snapshotHref).toContain('sampleId=sample-1');
+  });
+
+  test('Snapshots drawer and sample rows expose Query Profile, Plan Analysis, and Deadlocks links', async () => {
+    render(
+      <MemoryRouter initialEntries={['/snapshots?server=sql-prod&snapId=snap-1&sampleId=sample-1']}>
+        <Routes>
+          <Route path="/snapshots" element={<PageOne />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open Query Profile' })).toBeInTheDocument());
+    const rowProfileHref = screen.getByRole('link', { name: 'Open Query Profile' }).getAttribute('href') || '';
+    expect(rowProfileHref).toContain('/query_metrics?');
+    expect(rowProfileHref).toContain('queryHash=0xabc');
+    expect(rowProfileHref).toContain('queryDb=OrdersDB');
+
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('link', { name: /Query Profile/i })).toBeInTheDocument());
+    const planHref = within(dialog).getByRole('link', { name: /Plan Analysis/i }).getAttribute('href') || '';
+    expect(planHref).toContain('/plan_analysis?');
+    expect(planHref).toContain('q=0xabc');
+    expect(planHref).toContain('db=OrdersDB');
+
+    const dlHref = within(dialog).getByRole('link', { name: /Deadlocks/i }).getAttribute('href') || '';
+    expect(dlHref).toContain('/deadlocks?');
+    expect(dlHref).toContain('queryHash=0xabc');
+  });
+
+  test('Deadlocks table rows expose Snapshots (±2m with db) and Victim Query Profile links', async () => {
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((req: { url: string }) => {
+      if (req.url.includes('/resources/deadlocks?')) {
+        return of({
+          data: {
+            deadlocks: [
+              {
+                id: 'dl-link',
+                server: 'sql-prod',
+                timestamp: '2026-11-27T10:18:42Z',
+                xml_hash: 'h1',
+                fingerprint: 'fp1',
+                pattern_occurrences: 1,
+                victim_spid: '64',
+                databases: ['OrdersDB'],
+                victim_query_hashes: ['0xvic1'],
+                max_wait_ms: 1500,
+                processes: [
+                  {
+                    id: 'p1',
+                    is_victim: true,
+                    spid: '64',
+                    ecid: '0',
+                    status: 'suspended',
+                    wait_time_ms: 1500,
+                    wait_resource: 'KEY: 6:1',
+                    lock_mode: 'X',
+                    log_used: 100,
+                    priority: '0',
+                    tran_count: '1',
+                    transaction_name: 'user_transaction',
+                    isolation_level: 'read committed (2)',
+                    client_app: 'App',
+                    host_name: 'host',
+                    login_name: 'sa',
+                    current_db: '6',
+                    current_db_name: 'OrdersDB',
+                    query_hash: '0xvic1',
+                    frames: [],
+                    input_buf: 'UPDATE dbo.Orders SET Status = 1;',
+                    active_sql: 'UPDATE dbo.Orders SET Status = 1;',
+                  },
+                ],
+                resources: [],
+                diagnosis: {
+                  pattern: 'reverse_order',
+                  pattern_label: 'Reverse-Order Lock Cycle',
+                  severity: 'error',
+                  summary: 'Summary',
+                  recommendations: [],
+                  steps: [],
+                },
+                xml_report: '<deadlock/>',
+              },
+            ],
+            total_count: 1,
+            page: 1,
+            page_size: 25,
+            available_databases: ['OrdersDB'],
+          },
+        });
+      }
+      return baseImpl(req);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/deadlocks?server=sql-prod']}>
+        <Routes>
+          <Route path="/deadlocks" element={<PageFour />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open Victim Query Profile' })).toBeInTheDocument());
+    const vicHref = screen.getByRole('link', { name: 'Open Victim Query Profile' }).getAttribute('href') || '';
+    expect(vicHref).toContain('/query_metrics?');
+    expect(vicHref).toContain('queryHash=0xvic1');
+    expect(vicHref).toContain('queryDb=OrdersDB');
+
+    const snapsHref = screen.getByRole('link', { name: 'Open Snapshots around deadlock' }).getAttribute('href') || '';
+    expect(snapsHref).toContain('/snapshots?');
+    expect(snapsHref).toContain('db=OrdersDB');
+    expect(snapsHref).toContain('from=');
+    expect(snapsHref).toContain('to=');
   });
 });

@@ -13,7 +13,7 @@ import {
 import { Observable } from 'rxjs';
 import { FetchResponse, getBackendSrv } from '@grafana/runtime';
 import { GrafanaTheme2, TimeRange } from '@grafana/data';
-import { ArrowLeft, ExternalLink, RefreshCw } from 'lucide-react';
+import { ArrowLeft, BarChart3, ExternalLink, FileSearch, RefreshCw, ShieldAlert } from 'lucide-react';
 import { ExecutionPlanViewer } from '../ExecutionPlanTree/plan';
 import { BlockingChainComponent } from './blockingChain';
 import { QueryDetails } from './types';
@@ -80,8 +80,10 @@ export const QueryDetailsComponent: React.FC<{
   server: string;
   initialTab?: DetailsTabId;
   onSelectSample?: (snapId: string, sampleId: string) => void;
-  getSnapshotUrl?: (snapId: string) => string;
-  getQueryMetricsUrl?: (queryHash: string) => string;
+  getSnapshotUrl?: (snapId: string, sampleId?: string) => string;
+  getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
+  getPlanAnalysisUrl?: (queryHash: string, database?: string) => string;
+  getDeadlocksUrl?: (queryHash: string) => string;
 }> = ({
   sampleID,
   snapID,
@@ -91,6 +93,8 @@ export const QueryDetailsComponent: React.FC<{
   onSelectSample,
   getSnapshotUrl,
   getQueryMetricsUrl,
+  getPlanAnalysisUrl,
+  getDeadlocksUrl,
 }) => {
   const styles = useStyles2(getDrawerStyles);
 
@@ -238,8 +242,41 @@ export const QueryDetailsComponent: React.FC<{
           {sample?.trace_id && <TempoTraceLink traceId={sample.trace_id} timeRange={timeRange} />}
         </div>
         <div className={styles.headerActions}>
+          {getQueryMetricsUrl && sample?.query_hash && (
+            <NavLinkButton
+              size="sm"
+              variant="secondary"
+              fill="outline"
+              to={getQueryMetricsUrl(sample.query_hash, sample.database)}
+            >
+              <BarChart3 size={13} />
+              <span style={{ marginLeft: 4 }}>Query Profile</span>
+            </NavLinkButton>
+          )}
+          {getPlanAnalysisUrl && sample?.query_hash && (
+            <NavLinkButton
+              size="sm"
+              variant="secondary"
+              fill="outline"
+              to={getPlanAnalysisUrl(sample.query_hash, sample.database)}
+            >
+              <FileSearch size={13} />
+              <span style={{ marginLeft: 4 }}>Plan Analysis</span>
+            </NavLinkButton>
+          )}
+          {getDeadlocksUrl && sample?.query_hash && (
+            <NavLinkButton size="sm" variant="secondary" fill="outline" to={getDeadlocksUrl(sample.query_hash)}>
+              <ShieldAlert size={13} />
+              <span style={{ marginLeft: 4 }}>Deadlocks</span>
+            </NavLinkButton>
+          )}
           {getSnapshotUrl && activeTarget.snapId && (
-            <NavLinkButton size="sm" variant="secondary" fill="outline" to={getSnapshotUrl(activeTarget.snapId)}>
+            <NavLinkButton
+              size="sm"
+              variant="secondary"
+              fill="outline"
+              to={getSnapshotUrl(activeTarget.snapId, activeTarget.sampleId)}
+            >
               <ExternalLink size={13} />
               <span style={{ marginLeft: 4 }}>Open Snapshot</span>
             </NavLinkButton>
@@ -417,7 +454,9 @@ export const QueryDetailsComponent: React.FC<{
                       timeRange={timeRange}
                       initialMetric="execution_count"
                       height={260}
-                      getQueryMetricsUrl={getQueryMetricsUrl}
+                      getQueryMetricsUrl={
+                        getQueryMetricsUrl ? (qh) => getQueryMetricsUrl(qh, sample.database) : undefined
+                      }
                     />
                   ) : (
                     <Alert title="No Query Hash" severity="info">

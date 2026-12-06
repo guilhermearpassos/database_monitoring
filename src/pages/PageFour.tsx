@@ -643,15 +643,28 @@ const PageFour = () => {
     });
   };
 
-  const getSnapshotsAroundUrl = (timestampIso: string) => {
+  const getSnapshotsAroundUrl = (timestampIso: string, database?: string) => {
     const center = new Date(timestampIso).getTime();
     if (!Number.isFinite(center)) {
-      return `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams)}`;
+      return `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
+        db: database || null,
+      })}`;
     }
     const from = new Date(center - 2 * 60_000).toISOString();
     const to = new Date(center + 2 * 60_000).toISOString();
-    return `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, { from, to })}`;
+    return `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
+      from,
+      to,
+      db: database || null,
+    })}`;
   };
+
+  const getQueryMetricsUrl = (db?: string, queryHash?: string) =>
+    `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
+      queryHash: queryHash || null,
+      queryDb: queryHash ? db || null : null,
+      db: queryHash ? null : db || null,
+    })}`;
 
   const hasActiveFilters =
     selectedDatabases.length > 0 || selectedPatterns.length > 0 || searchQuery.length > 0 || queryHashFilter.length > 0;
@@ -986,6 +999,8 @@ const PageFour = () => {
             onPageChange={handlePageChange}
             onPageSizeChange={handlePageSizeChange}
             onSelectDeadlock={(item) => updateParams((p) => p.set('deadlockId', item.id))}
+            getSnapshotsAroundUrl={getSnapshotsAroundUrl}
+            getQueryMetricsUrl={getQueryMetricsUrl}
           />
         </>
       )}
@@ -1007,13 +1022,7 @@ const PageFour = () => {
                     q: queryHash || null,
                   })}`
                 }
-                getQueryMetricsUrl={(db, queryHash) =>
-                  `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
-                    queryHash: queryHash || null,
-                    queryDb: queryHash ? db || null : null,
-                    db: queryHash ? null : db || null,
-                  })}`
-                }
+                getQueryMetricsUrl={getQueryMetricsUrl}
               />
             ) : directDeadlockLoading ? (
               <LoadingPlaceholder text="Loading deadlock report..." />

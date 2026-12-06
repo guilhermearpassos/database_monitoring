@@ -196,7 +196,7 @@ export const PlanAnalysisTable: React.FC<{
   onSortChange: (field: PlanSortField) => void;
   onSelectPlan: (item: PlanAnalysisItem) => void;
   getSnapshotUrl: (snapId: string, sampleId: string) => string;
-  getQueryMetricsUrl?: (queryHash: string) => string;
+  getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
   timeRange: TimeRange;
 }> = ({ plans, sortField, sortDir, onSortChange, onSelectPlan, getSnapshotUrl, getQueryMetricsUrl, timeRange }) => {
   const styles = useStyles2(getStyles);
@@ -450,7 +450,8 @@ export const PlanAnalysisTable: React.FC<{
                             size="sm"
                             variant="secondary"
                             fill="outline"
-                            to={getQueryMetricsUrl(item.query_hash)}
+                            aria-label="Open Query Profile"
+                            to={getQueryMetricsUrl(item.query_hash, item.database)}
                           >
                             <BarChart3 size={12} />
                           </NavLinkButton>

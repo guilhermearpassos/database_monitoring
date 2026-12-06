@@ -2,8 +2,9 @@ import React from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Button, LoadingPlaceholder, RadioButtonGroup, Tooltip, useStyles2 } from '@grafana/ui';
-import { ArrowDown, ArrowUp, ArrowUpDown, Download } from 'lucide-react';
+import { Activity, ArrowDown, ArrowUp, ArrowUpDown, BarChart3, Download } from 'lucide-react';
 import { DeadlockItem, DeadlocksSortField, DeadlocksViewMode, SortDirection } from './types';
+import { NavLinkButton } from '../NavLinkButton';
 import { downloadTextFile, formatDurationMs } from '../../utils/sqlHelpers';
 
 const VIEW_MODE_OPTIONS: Array<{ label: string; value: DeadlocksViewMode }> = [
@@ -138,6 +139,12 @@ const getStyles = (theme: GrafanaTheme2) => ({
     font-family: ${theme.typography.fontFamilyMonospace};
     white-space: nowrap;
   `,
+  actionsCell: css`
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  `,
   pagination: css`
     display: flex;
     align-items: center;
@@ -178,6 +185,8 @@ export const DeadlocksTable: React.FC<{
   onPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
   onSelectDeadlock: (item: DeadlockItem) => void;
+  getSnapshotsAroundUrl?: (timestampIso: string, database?: string) => string;
+  getQueryMetricsUrl?: (database?: string, queryHash?: string) => string;
 }> = ({
   deadlocks,
   totalCount,
@@ -192,6 +201,8 @@ export const DeadlocksTable: React.FC<{
   onPageChange,
   onPageSizeChange,
   onSelectDeadlock,
+  getSnapshotsAroundUrl,
+  getQueryMetricsUrl,
 }) => {
   const styles = useStyles2(getStyles);
 
@@ -395,23 +406,59 @@ export const DeadlocksTable: React.FC<{
                   </td>
                   <td className={styles.mono}>{formatDurationMs(item.max_wait_ms)}</td>
                   <td onClick={(e) => e.stopPropagation()}>
-                    <Tooltip content="Download SSMS-compatible .xdl file">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        fill="outline"
-                        onClick={() =>
-                          downloadTextFile(
-                            `deadlock-${item.server || 'sql'}-${item.id.slice(0, 8)}.xdl`,
-                            item.xml_report,
-                            'application/xml;charset=utf-8'
-                          )
-                        }
-                      >
-                        <Download size={12} />
-                        <span style={{ marginLeft: 4 }}>.xdl</span>
-                      </Button>
-                    </Tooltip>
+                    <div className={styles.actionsCell}>
+                      {(() => {
+                        const victimQueryHash = victim?.query_hash || item.victim_query_hashes?.[0];
+                        const primaryDb = victim?.current_db_name || item.databases?.[0];
+                        return (
+                          <>
+                            {getQueryMetricsUrl && victimQueryHash && (
+                              <Tooltip content="Open Victim Query Profile (Query Metrics)">
+                                <NavLinkButton
+                                  size="sm"
+                                  variant="secondary"
+                                  fill="outline"
+                                  aria-label="Open Victim Query Profile"
+                                  to={getQueryMetricsUrl(primaryDb, victimQueryHash)}
+                                >
+                                  <BarChart3 size={12} />
+                                </NavLinkButton>
+                              </Tooltip>
+                            )}
+                            {getSnapshotsAroundUrl && (
+                              <Tooltip content="Open Snapshots (±2m around this deadlock)">
+                                <NavLinkButton
+                                  size="sm"
+                                  variant="secondary"
+                                  fill="outline"
+                                  aria-label="Open Snapshots around deadlock"
+                                  to={getSnapshotsAroundUrl(item.timestamp, primaryDb)}
+                                >
+                                  <Activity size={12} />
+                                </NavLinkButton>
+                              </Tooltip>
+                            )}
+                          </>
+                        );
+                      })()}
+                      <Tooltip content="Download SSMS-compatible .xdl file">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          fill="outline"
+                          onClick={() =>
+                            downloadTextFile(
+                              `deadlock-${item.server || 'sql'}-${item.id.slice(0, 8)}.xdl`,
+                              item.xml_report,
+                              'application/xml;charset=utf-8'
+                            )
+                          }
+                        >
+                          <Download size={12} />
+                          <span style={{ marginLeft: 4 }}>.xdl</span>
+                        </Button>
+                      </Tooltip>
+                    </div>
                   </td>
                 </tr>
               );
