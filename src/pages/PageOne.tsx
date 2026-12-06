@@ -50,6 +50,7 @@ import {
   setCSVParam,
   setOptionalParam,
   shiftTimeRange,
+  toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
 import { ROUTES } from '../constants';
@@ -760,6 +761,11 @@ const PageOne = () => {
                 }
                 onClearSampleFilters={handleClearSampleFilters}
                 onDiscoveredSampleMeta={handleDiscoveredSampleMeta}
+                activeWaitFilter={waitFilter}
+                onToggleWaitFilter={(w) =>
+                  updateParams((p) => setOptionalParam(p, 'wait', waitFilter === w ? null : w))
+                }
+                onToggleDatabase={(db) => updateParams((p) => toggleCSVParam(p, 'db', db))}
                 getQueryMetricsUrl={(queryHash, database) =>
                   `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
                     queryHash,

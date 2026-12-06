@@ -124,6 +124,12 @@ export function setCSVParam(params: URLSearchParams, key: string, values: string
   }
 }
 
+export function toggleCSVParam(params: URLSearchParams, key: string, value: string): void {
+  const current = parseCSVParam(params, key);
+  const next = current.includes(value) ? current.filter((v) => v !== value) : [...current, value];
+  setCSVParam(params, key, next);
+}
+
 export function setOptionalParam(params: URLSearchParams, key: string, value: string | null | undefined): void {
   if (!value) {
     params.delete(key);

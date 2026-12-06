@@ -91,6 +91,17 @@ const getStyles = (theme: GrafanaTheme2) => ({
     white-space: nowrap;
     border: 1px solid transparent;
   `,
+  clickableBadge: css`
+    cursor: pointer;
+    transition: filter 0.12s ease, box-shadow 0.12s ease;
+
+    &:hover {
+      filter: brightness(1.1);
+    }
+  `,
+  badgeActive: css`
+    box-shadow: 0 0 0 1.5px ${theme.colors.primary.main};
+  `,
   badgeError: css`
     background: ${theme.colors.error.transparent};
     color: ${theme.colors.error.text};
@@ -117,9 +128,15 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border-radius: ${theme.shape.radius.default};
     background: ${theme.colors.background.secondary};
     border: 1px solid ${theme.colors.border.weak};
+    color: ${theme.colors.text.primary};
     font-family: ${theme.typography.fontFamilyMonospace};
     font-size: 11px;
     white-space: nowrap;
+  `,
+  dbList: css`
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
   `,
   sqlPreview: css`
     font-family: ${theme.typography.fontFamilyMonospace};
@@ -187,6 +204,10 @@ export const DeadlocksTable: React.FC<{
   onSelectDeadlock: (item: DeadlockItem) => void;
   getSnapshotsAroundUrl?: (timestampIso: string, database?: string) => string;
   getQueryMetricsUrl?: (database?: string, queryHash?: string) => string;
+  selectedDatabases?: string[];
+  selectedPatterns?: string[];
+  onToggleDatabase?: (db: string) => void;
+  onTogglePattern?: (pattern: string) => void;
 }> = ({
   deadlocks,
   totalCount,
@@ -203,6 +224,10 @@ export const DeadlocksTable: React.FC<{
   onSelectDeadlock,
   getSnapshotsAroundUrl,
   getQueryMetricsUrl,
+  selectedDatabases = [],
+  selectedPatterns = [],
+  onToggleDatabase,
+  onTogglePattern,
 }) => {
   const styles = useStyles2(getStyles);
 
@@ -372,12 +397,66 @@ export const DeadlocksTable: React.FC<{
                     )}
                   </td>
                   <td>
-                    <span className={`${styles.badge} ${severityClass(item.diagnosis?.severity)}`}>
-                      {item.diagnosis?.pattern_label || item.diagnosis?.pattern || 'Deadlock'}
-                    </span>
+                    {(() => {
+                      const pat = item.diagnosis?.pattern;
+                      const label = item.diagnosis?.pattern_label || pat || 'Deadlock';
+                      const isActive = Boolean(pat && selectedPatterns.includes(pat));
+                      if (pat && onTogglePattern) {
+                        return (
+                          <Tooltip
+                            content={isActive ? `Click to clear ${label} filter` : `Click to filter by ${label}`}
+                          >
+                            <button
+                              type="button"
+                              className={`${styles.badge} ${severityClass(item.diagnosis?.severity)} ${styles.clickableBadge} ${
+                                isActive ? styles.badgeActive : ''
+                              }`}
+                              aria-pressed={isActive}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onTogglePattern(pat);
+                              }}
+                            >
+                              {label}
+                            </button>
+                          </Tooltip>
+                        );
+                      }
+                      return (
+                        <span className={`${styles.badge} ${severityClass(item.diagnosis?.severity)}`}>{label}</span>
+                      );
+                    })()}
                   </td>
                   <td>
-                    <span className={styles.dbBadge}>{(item.databases ?? []).join(', ') || '-'}</span>
+                    {(item.databases ?? []).length === 0 ? (
+                      <span className={styles.dbBadge}>-</span>
+                    ) : onToggleDatabase ? (
+                      <div className={styles.dbList}>
+                        {item.databases.map((db) => {
+                          const isActive = selectedDatabases.includes(db);
+                          return (
+                            <Tooltip
+                              key={db}
+                              content={isActive ? `Click to remove ${db} filter` : `Click to filter by ${db}`}
+                            >
+                              <button
+                                type="button"
+                                className={`${styles.dbBadge} ${styles.clickableBadge} ${isActive ? styles.badgeActive : ''}`}
+                                aria-pressed={isActive}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleDatabase(db);
+                                }}
+                              >
+                                {db}
+                              </button>
+                            </Tooltip>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <span className={styles.dbBadge}>{item.databases.join(', ')}</span>
+                    )}
                   </td>
                   <td>
                     {(item.resources ?? []).slice(0, 3).map((r) => (

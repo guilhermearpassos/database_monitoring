@@ -40,6 +40,7 @@ import {
   setCSVParam,
   setOptionalParam,
   shiftTimeRange,
+  toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
 import { ROUTES } from '../constants';
@@ -101,6 +102,25 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border: 1px solid ${theme.colors.border.weak};
     border-radius: ${theme.shape.radius.default};
     padding: ${theme.spacing(1.5, 2)};
+  `,
+  kpiCardBtn: css`
+    background: ${theme.colors.background.primary};
+    border: 1px solid ${theme.colors.border.weak};
+    border-radius: ${theme.shape.radius.default};
+    padding: ${theme.spacing(1.5, 2)};
+    text-align: left;
+    width: 100%;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+
+    &:hover {
+      border-color: ${theme.colors.primary.border};
+      background: ${theme.colors.action.hover};
+    }
+  `,
+  kpiCardActive: css`
+    border-color: ${theme.colors.primary.main};
+    background: ${theme.colors.primary.transparent};
   `,
   kpiLabel: css`
     font-size: ${theme.typography.bodySmall.fontSize};
@@ -854,15 +874,53 @@ const PageFour = () => {
               <div className={styles.kpiValue}>{kpis.uniquePatterns.toLocaleString()}</div>
               <div className={styles.kpiSub}>Grouped by objects, indexes &amp; cycle type</div>
             </div>
-            <div className={styles.kpiCard}>
-              <div className={styles.kpiLabel}>Most Contested Object</div>
-              <div className={styles.kpiValue} style={{ fontSize: 15, lineHeight: 1.4, marginTop: 4 }} title={kpis.topObject}>
-                {kpis.topObject}
-              </div>
-              <div className={styles.kpiSub}>
-                {kpis.topObjectCount > 0 ? `Involved in ${kpis.topObjectCount} deadlock(s) on page` : 'No contention'}
-              </div>
-            </div>
+            {(() => {
+              const topObjTerm = kpis.topObject !== '-' ? kpis.topObject.replace(/\s*\[[^\]]+\]\s*$/, '').trim() : '';
+              const isTopObjActive = Boolean(topObjTerm && searchQuery.trim() === topObjTerm);
+              if (topObjTerm) {
+                return (
+                  <button
+                    type="button"
+                    className={`${styles.kpiCardBtn} ${isTopObjActive ? styles.kpiCardActive : ''}`}
+                    aria-pressed={isTopObjActive}
+                    title={
+                      isTopObjActive
+                        ? `Click to clear filter for ${topObjTerm}`
+                        : `Click to filter deadlocks involving ${topObjTerm}`
+                    }
+                    onClick={() =>
+                      updateParams((p) => {
+                        setOptionalParam(p, 'q', isTopObjActive ? null : topObjTerm);
+                        p.delete('page');
+                      })
+                    }
+                  >
+                    <div className={styles.kpiLabel}>Most Contested Object</div>
+                    <div
+                      className={styles.kpiValue}
+                      style={{ fontSize: 15, lineHeight: 1.4, marginTop: 4 }}
+                      title={kpis.topObject}
+                    >
+                      {kpis.topObject}
+                    </div>
+                    <div className={styles.kpiSub}>
+                      {kpis.topObjectCount > 0 ? `Involved in ${kpis.topObjectCount} deadlock(s) on page` : 'No contention'}
+                    </div>
+                  </button>
+                );
+              }
+              return (
+                <div className={styles.kpiCard}>
+                  <div className={styles.kpiLabel}>Most Contested Object</div>
+                  <div className={styles.kpiValue} style={{ fontSize: 15, lineHeight: 1.4, marginTop: 4 }} title={kpis.topObject}>
+                    {kpis.topObject}
+                  </div>
+                  <div className={styles.kpiSub}>
+                    {kpis.topObjectCount > 0 ? `Involved in ${kpis.topObjectCount} deadlock(s) on page` : 'No contention'}
+                  </div>
+                </div>
+              );
+            })()}
             <div className={styles.kpiCard}>
               <div className={styles.kpiLabel}>Longest Wait Before Kill</div>
               <div className={styles.kpiValue}>{formatDurationMs(kpis.maxWaitMs)}</div>
@@ -1001,6 +1059,20 @@ const PageFour = () => {
             onSelectDeadlock={(item) => updateParams((p) => p.set('deadlockId', item.id))}
             getSnapshotsAroundUrl={getSnapshotsAroundUrl}
             getQueryMetricsUrl={getQueryMetricsUrl}
+            selectedDatabases={selectedDatabases}
+            selectedPatterns={selectedPatterns}
+            onToggleDatabase={(db) =>
+              updateParams((p) => {
+                toggleCSVParam(p, 'db', db);
+                p.delete('page');
+              })
+            }
+            onTogglePattern={(pat) =>
+              updateParams((p) => {
+                toggleCSVParam(p, 'patterns', pat);
+                p.delete('page');
+              })
+            }
           />
         </>
       )}

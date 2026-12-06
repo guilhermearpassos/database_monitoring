@@ -165,6 +165,41 @@ const getStyles = (theme: GrafanaTheme2) => ({
     background: ${theme.colors.background.secondary};
     border: 1px solid ${theme.colors.border.weak};
   `,
+  waitSegmentBtn: css`
+    border: none;
+    padding: 0;
+    margin: 0;
+    height: 100%;
+    cursor: pointer;
+    transition: opacity 0.12s ease;
+
+    &:hover {
+      filter: brightness(1.12);
+    }
+  `,
+  dbBadgeBtn: css`
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.secondary};
+    border: 1px solid ${theme.colors.border.weak};
+    color: ${theme.colors.text.primary};
+    font-family: ${theme.typography.fontFamilyMonospace};
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+
+    &:hover {
+      border-color: ${theme.colors.primary.border};
+      background: ${theme.colors.primary.transparent};
+    }
+  `,
+  dbBadgeBtnActive: css`
+    border-color: ${theme.colors.primary.main};
+    background: ${theme.colors.primary.transparent};
+    color: ${theme.colors.primary.text};
+  `,
   blockerPill: css`
     display: inline-flex;
     align-items: center;
@@ -219,7 +254,11 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
 });
 
-const WaitBreakdownBar: React.FC<{ counts: Record<string, number> }> = ({ counts }) => {
+const WaitBreakdownBar: React.FC<{
+  counts: Record<string, number>;
+  activeWaitFilter?: string;
+  onToggleWaitFilter?: (wait: string) => void;
+}> = ({ counts, activeWaitFilter, onToggleWaitFilter }) => {
   const styles = useStyles2(getStyles);
   const entries = Object.entries(counts || {}).sort((a, b) => b[1] - a[1]);
   const total = entries.reduce((sum, [, c]) => sum + c, 0);
@@ -237,8 +276,36 @@ const WaitBreakdownBar: React.FC<{ counts: Record<string, number> }> = ({ counts
         }
         const label = rawWait === '' ? 'cpu' : rawWait;
         const color = getWaitEventColor(label);
+        const isActive = Boolean(activeWaitFilter && activeWaitFilter === label);
+        const dimmed = Boolean(activeWaitFilter && !isActive);
+        const tip = onToggleWaitFilter
+          ? `${label}: ${count} (${pct.toFixed(1)}%) — ${isActive ? 'Click to clear filter' : 'Click to filter by wait event'}`
+          : `${label}: ${count} (${pct.toFixed(1)}%)`;
+
+        if (onToggleWaitFilter) {
+          return (
+            <Tooltip key={label} content={tip}>
+              <button
+                type="button"
+                className={styles.waitSegmentBtn}
+                aria-label={`Filter by wait event ${label}`}
+                aria-pressed={isActive}
+                style={{
+                  width: `${pct}%`,
+                  backgroundColor: `rgba(${color})`,
+                  opacity: dimmed ? 0.3 : 1,
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleWaitFilter(label);
+                }}
+              />
+            </Tooltip>
+          );
+        }
+
         return (
-          <Tooltip key={label} content={`${label}: ${count} (${pct.toFixed(1)}%)`}>
+          <Tooltip key={label} content={tip}>
             <div style={{ width: `${pct}%`, backgroundColor: `rgba(${color})`, height: '100%' }} />
           </Tooltip>
         );
@@ -259,6 +326,7 @@ const ExpandedSnapshotPanel: React.FC<{
   activeTab: SnapshotSampleTab;
   onChangeTab: (tab: SnapshotSampleTab) => void;
   onClearSampleFilters?: () => void;
+  onToggleDatabase?: (db: string) => void;
   getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
 }> = ({
   samples,
@@ -271,6 +339,7 @@ const ExpandedSnapshotPanel: React.FC<{
   activeTab,
   onChangeTab,
   onClearSampleFilters,
+  onToggleDatabase,
   getQueryMetricsUrl,
 }) => {
   const styles = useStyles2(getStyles);
@@ -417,7 +486,33 @@ const ExpandedSnapshotPanel: React.FC<{
                         )}
                       </td>
                       <td className={styles.mono}>{s.session_id}</td>
-                      <td className={styles.mono}>{s.database || '-'}</td>
+                      <td className={styles.mono}>
+                        {s.database && onToggleDatabase ? (
+                          <Tooltip
+                            content={
+                              sampleFilters.databases.includes(s.database)
+                                ? `Click to remove ${s.database} filter`
+                                : `Click to filter samples by ${s.database}`
+                            }
+                          >
+                            <button
+                              type="button"
+                              className={`${styles.dbBadgeBtn} ${
+                                sampleFilters.databases.includes(s.database) ? styles.dbBadgeBtnActive : ''
+                              }`}
+                              aria-pressed={sampleFilters.databases.includes(s.database)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleDatabase(s.database);
+                              }}
+                            >
+                              {s.database}
+                            </button>
+                          </Tooltip>
+                        ) : (
+                          s.database || '-'
+                        )}
+                      </td>
                       <td className={styles.mono}>{formatDurationMs(s.elapsed_ms)}</td>
                       <td className={styles.mono}>{s.wait_event || 'CPU'}</td>
                       <td>{s.status}</td>
@@ -475,6 +570,9 @@ export const SnapshotsTable: React.FC<{
   onSampleTabChange: (tab: SnapshotSampleTab) => void;
   onClearSampleFilters?: () => void;
   onDiscoveredSampleMeta?: (databases: string[], statuses: string[]) => void;
+  activeWaitFilter?: string;
+  onToggleWaitFilter?: (wait: string) => void;
+  onToggleDatabase?: (db: string) => void;
   getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
 }> = ({
   summaries,
@@ -490,6 +588,9 @@ export const SnapshotsTable: React.FC<{
   onSampleTabChange,
   onClearSampleFilters,
   onDiscoveredSampleMeta,
+  activeWaitFilter,
+  onToggleWaitFilter,
+  onToggleDatabase,
   getQueryMetricsUrl,
 }) => {
   const styles = useStyles2(getStyles);
@@ -738,7 +839,11 @@ export const SnapshotsTable: React.FC<{
                     </td>
                     <td className={styles.mono}>{formatDurationMs(snap.wait_duration_ms)}</td>
                     <td>
-                      <WaitBreakdownBar counts={snap.connections_by_wait_event} />
+                      <WaitBreakdownBar
+                        counts={snap.connections_by_wait_event}
+                        activeWaitFilter={activeWaitFilter}
+                        onToggleWaitFilter={onToggleWaitFilter}
+                      />
                     </td>
                   </tr>
                   {isExpanded && (
@@ -756,6 +861,7 @@ export const SnapshotsTable: React.FC<{
                           activeTab={sampleTab}
                           onChangeTab={onSampleTabChange}
                           onClearSampleFilters={onClearSampleFilters}
+                          onToggleDatabase={onToggleDatabase}
                           getQueryMetricsUrl={getQueryMetricsUrl}
                         />
                       </td>

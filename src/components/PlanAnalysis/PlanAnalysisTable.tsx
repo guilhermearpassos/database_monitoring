@@ -96,6 +96,17 @@ const getStyles = (theme: GrafanaTheme2) => ({
     font-weight: ${theme.typography.fontWeightMedium};
     white-space: nowrap;
   `,
+  clickableBadge: css`
+    cursor: pointer;
+    transition: filter 0.12s ease, box-shadow 0.12s ease;
+
+    &:hover {
+      filter: brightness(1.1);
+    }
+  `,
+  badgeActive: css`
+    box-shadow: 0 0 0 1.5px ${theme.colors.primary.main};
+  `,
   tagError: css`
     background: ${theme.colors.error.transparent};
     color: ${theme.colors.error.text};
@@ -117,6 +128,7 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border-radius: ${theme.shape.radius.default};
     background: ${theme.colors.background.secondary};
     border: 1px solid ${theme.colors.border.weak};
+    color: ${theme.colors.text.primary};
     font-family: ${theme.typography.fontFamilyMonospace};
     font-size: 11px;
     white-space: nowrap;
@@ -197,8 +209,25 @@ export const PlanAnalysisTable: React.FC<{
   onSelectPlan: (item: PlanAnalysisItem) => void;
   getSnapshotUrl: (snapId: string, sampleId: string) => string;
   getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
+  selectedDatabases?: string[];
+  selectedIssues?: string[];
+  onToggleDatabase?: (db: string) => void;
+  onToggleIssue?: (issue: string) => void;
   timeRange: TimeRange;
-}> = ({ plans, sortField, sortDir, onSortChange, onSelectPlan, getSnapshotUrl, getQueryMetricsUrl, timeRange }) => {
+}> = ({
+  plans,
+  sortField,
+  sortDir,
+  onSortChange,
+  onSelectPlan,
+  getSnapshotUrl,
+  getQueryMetricsUrl,
+  selectedDatabases = [],
+  selectedIssues = [],
+  onToggleDatabase,
+  onToggleIssue,
+  timeRange,
+}) => {
   const styles = useStyles2(getStyles);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -386,6 +415,27 @@ export const PlanAnalysisTable: React.FC<{
                             : meta.severity === 'warning'
                               ? styles.tagWarning
                               : styles.tagInfo;
+                        const isActive = selectedIssues.includes(tag);
+                        if (onToggleIssue) {
+                          return (
+                            <Tooltip
+                              key={tag}
+                              content={`${meta.description} — ${isActive ? 'Click to clear filter' : 'Click to filter by issue'}`}
+                            >
+                              <button
+                                type="button"
+                                className={`${styles.tagBadge} ${cls} ${styles.clickableBadge} ${isActive ? styles.badgeActive : ''}`}
+                                aria-pressed={isActive}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleIssue(tag);
+                                }}
+                              >
+                                {meta.shortLabel}
+                              </button>
+                            </Tooltip>
+                          );
+                        }
                         return (
                           <Tooltip key={tag} content={meta.description}>
                             <span className={`${styles.tagBadge} ${cls}`}>{meta.shortLabel}</span>
@@ -395,7 +445,31 @@ export const PlanAnalysisTable: React.FC<{
                     </div>
                   </td>
                   <td>
-                    <span className={styles.dbBadge}>{item.database || '-'}</span>
+                    {item.database && onToggleDatabase ? (
+                      <Tooltip
+                        content={
+                          selectedDatabases.includes(item.database)
+                            ? `Click to remove ${item.database} filter`
+                            : `Click to filter by ${item.database}`
+                        }
+                      >
+                        <button
+                          type="button"
+                          className={`${styles.dbBadge} ${styles.clickableBadge} ${
+                            selectedDatabases.includes(item.database) ? styles.badgeActive : ''
+                          }`}
+                          aria-pressed={selectedDatabases.includes(item.database)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleDatabase(item.database);
+                          }}
+                        >
+                          {item.database}
+                        </button>
+                      </Tooltip>
+                    ) : (
+                      <span className={styles.dbBadge}>{item.database || '-'}</span>
+                    )}
                   </td>
                   <td>
                     <div className={styles.queryPreview} title={item.text}>

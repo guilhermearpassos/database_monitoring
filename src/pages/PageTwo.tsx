@@ -32,6 +32,7 @@ import {
   setCSVParam,
   setOptionalParam,
   shiftTimeRange,
+  toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
 import { ROUTES } from '../constants';
@@ -105,6 +106,25 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border: 1px solid ${theme.colors.border.weak};
     border-radius: ${theme.shape.radius.default};
     padding: ${theme.spacing(1.5, 2)};
+  `,
+  kpiCardBtn: css`
+    background: ${theme.colors.background.primary};
+    border: 1px solid ${theme.colors.border.weak};
+    border-radius: ${theme.shape.radius.default};
+    padding: ${theme.spacing(1.5, 2)};
+    text-align: left;
+    width: 100%;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+
+    &:hover {
+      border-color: ${theme.colors.primary.border};
+      background: ${theme.colors.action.hover};
+    }
+  `,
+  kpiCardActive: css`
+    border-color: ${theme.colors.primary.main};
+    background: ${theme.colors.primary.transparent};
   `,
   kpiLabel: css`
     font-size: ${theme.typography.bodySmall.fontSize};
@@ -552,24 +572,42 @@ const PageTwo = () => {
               <div className={styles.kpiLabel}>Problematic Plans</div>
               <div className={styles.kpiValue}>{kpis.total}</div>
             </div>
-            <div className={styles.kpiCard}>
+            <button
+              type="button"
+              className={`${styles.kpiCardBtn} ${selectedIssues.includes('seek_plan_convert') ? styles.kpiCardActive : ''}`}
+              aria-pressed={selectedIssues.includes('seek_plan_convert')}
+              title="Click to filter by Seek Plan implicit conversions"
+              onClick={() => updateParams((p) => toggleCSVParam(p, 'issues', 'seek_plan_convert'))}
+            >
               <div className={styles.kpiLabel}>Seek Plan Conversions</div>
               <div className={styles.kpiValue} style={{ color: kpis.seekPlanCount > 0 ? '#e02f44' : undefined }}>
                 {kpis.seekPlanCount}
               </div>
-            </div>
-            <div className={styles.kpiCard}>
+            </button>
+            <button
+              type="button"
+              className={`${styles.kpiCardBtn} ${selectedIssues.includes('missing_index') ? styles.kpiCardActive : ''}`}
+              aria-pressed={selectedIssues.includes('missing_index')}
+              title="Click to filter by Missing Index warnings"
+              onClick={() => updateParams((p) => toggleCSVParam(p, 'issues', 'missing_index'))}
+            >
               <div className={styles.kpiLabel}>Missing Indexes</div>
               <div className={styles.kpiValue} style={{ color: kpis.missingIndexCount > 0 ? '#ff9830' : undefined }}>
                 {kpis.missingIndexCount}
               </div>
-            </div>
-            <div className={styles.kpiCard}>
+            </button>
+            <button
+              type="button"
+              className={`${styles.kpiCardBtn} ${onlyWithLocks ? styles.kpiCardActive : ''}`}
+              aria-pressed={onlyWithLocks}
+              title="Click to toggle plans with related locks"
+              onClick={() => updateParams((p) => setOptionalParam(p, 'onlyLocks', onlyWithLocks ? null : '1'))}
+            >
               <div className={styles.kpiLabel}>Related Lock Events</div>
               <div className={styles.kpiValue} style={{ color: kpis.totalLocks > 0 ? '#e02f44' : undefined }}>
                 {kpis.totalLocks}
               </div>
-            </div>
+            </button>
           </div>
 
           <PlanAnalysisTable
@@ -596,6 +634,10 @@ const PageTwo = () => {
                 db: null,
               })}`
             }
+            selectedDatabases={selectedDatabases}
+            selectedIssues={selectedIssues}
+            onToggleDatabase={(db) => updateParams((p) => toggleCSVParam(p, 'db', db))}
+            onToggleIssue={(issue) => updateParams((p) => toggleCSVParam(p, 'issues', issue))}
             timeRange={timeRange}
           />
         </>

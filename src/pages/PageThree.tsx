@@ -40,6 +40,7 @@ import {
   setCSVParam,
   setOptionalParam,
   shiftTimeRange,
+  toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
 import { ROUTES } from '../constants';
@@ -112,6 +113,25 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border: 1px solid ${theme.colors.border.weak};
     border-radius: ${theme.shape.radius.default};
     padding: ${theme.spacing(1.5, 2)};
+  `,
+  kpiCardBtn: css`
+    background: ${theme.colors.background.primary};
+    border: 1px solid ${theme.colors.border.weak};
+    border-radius: ${theme.shape.radius.default};
+    padding: ${theme.spacing(1.5, 2)};
+    text-align: left;
+    width: 100%;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+
+    &:hover {
+      border-color: ${theme.colors.primary.border};
+      background: ${theme.colors.action.hover};
+    }
+  `,
+  kpiCardActive: css`
+    border-color: ${theme.colors.primary.main};
+    background: ${theme.colors.primary.transparent};
   `,
   kpiLabel: css`
     font-size: ${theme.typography.bodySmall.fontSize};
@@ -703,12 +723,18 @@ const PageThree = () => {
               <div className={styles.kpiLabel}>Total Logical Reads</div>
               <div className={styles.kpiValue}>{kpis.totalReads.toLocaleString()}</div>
             </div>
-            <div className={styles.kpiCard}>
+            <button
+              type="button"
+              className={`${styles.kpiCardBtn} ${onlyWithIssues ? styles.kpiCardActive : ''}`}
+              aria-pressed={onlyWithIssues}
+              title="Click to toggle queries with detected issues"
+              onClick={() => updateParams((p) => setOptionalParam(p, 'onlyIssues', onlyWithIssues ? null : '1'))}
+            >
               <div className={styles.kpiLabel}>Flagged / Spilling Queries</div>
               <div className={styles.kpiValue} style={{ color: kpis.spillQueries > 0 ? '#e02f44' : undefined }}>
                 {kpis.flaggedQueries} / {kpis.spillQueries}
               </div>
-            </div>
+            </button>
           </div>
 
           <QueryMetricsTable
@@ -726,6 +752,10 @@ const PageThree = () => {
             }
             getPlanAnalysisUrl={getPlanAnalysisUrl}
             getSnapshotsUrl={getSnapshotsUrl}
+            selectedDatabases={selectedDatabases}
+            selectedIssues={selectedIssues}
+            onToggleDatabase={(db) => updateParams((p) => toggleCSVParam(p, 'db', db))}
+            onToggleIssue={(issue) => updateParams((p) => toggleCSVParam(p, 'issues', issue))}
           />
         </>
       )}

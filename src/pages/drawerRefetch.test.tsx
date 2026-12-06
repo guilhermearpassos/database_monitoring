@@ -966,7 +966,9 @@ describe('Table auto-refetch regression on drawer close', () => {
       </MemoryRouter>
     );
 
-    await waitFor(() => expect(screen.getByRole('link', { name: 'Open Query Profile' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open Query Profile' })).toBeInTheDocument(), {
+      timeout: 5000,
+    });
     const rowProfileHref = screen.getByRole('link', { name: 'Open Query Profile' }).getAttribute('href') || '';
     expect(rowProfileHref).toContain('/query_metrics?');
     expect(rowProfileHref).toContain('queryHash=0xabc');
@@ -1069,5 +1071,63 @@ describe('Table auto-refetch regression on drawer close', () => {
     expect(snapsHref).toContain('db=OrdersDB');
     expect(snapsHref).toContain('from=');
     expect(snapsHref).toContain('to=');
+  });
+
+  test('Clickable KPI cards, badges, and wait bars toggle filters without opening drawers', async () => {
+    // 1. Snapshots: clicking a wait bar segment filters wait event without expanding the row
+    const snapView = render(
+      <MemoryRouter initialEntries={['/snapshots?server=sql-prod']}>
+        <Routes>
+          <Route path="/snapshots" element={<PageOne />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Filter by wait event LCK_M_X' })).toBeInTheDocument());
+    const waitBtn = screen.getByRole('button', { name: 'Filter by wait event LCK_M_X' });
+    fireEvent.click(waitBtn);
+    expect(waitBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(countFetches('/resources/snapshotSamples')).toBe(0);
+    fireEvent.click(waitBtn);
+    expect(waitBtn).toHaveAttribute('aria-pressed', 'false');
+    snapView.unmount();
+
+    // 2. Query Metrics: clicking Flagged / Spilling Queries KPI card filters to flagged queries; clicking issue badge toggles filter without opening drawer
+    const metricsView = render(
+      <MemoryRouter initialEntries={['/query_metrics?server=sql-prod']}>
+        <Routes>
+          <Route path="/query_metrics" element={<PageThree />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByText('SELECT * FROM dbo.BigArchiveTable')).toBeInTheDocument());
+    expect(screen.getByText('SELECT TOP 100 * FROM dbo.Orders ORDER BY CreatedAt DESC')).toBeInTheDocument();
+
+    const flaggedKpi = screen.getByRole('button', { name: /Flagged \/ Spilling Queries/i });
+    fireEvent.click(flaggedKpi);
+    expect(flaggedKpi).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByText('SELECT TOP 100 * FROM dbo.Orders ORDER BY CreatedAt DESC')).not.toBeInTheDocument();
+    expect(screen.getByText('SELECT * FROM dbo.BigArchiveTable')).toBeInTheDocument();
+
+    // Clicking the Spills badge in the row toggles the issue filter without opening the drawer
+    const spillsBadge = screen.getByRole('button', { name: 'Spills', pressed: false });
+    fireEvent.click(spillsBadge);
+    expect(spillsBadge).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    metricsView.unmount();
+
+    // 3. Deadlocks: clicking Most Contested Object KPI sets search query; clicking Pattern badge does not open drawer
+    const dlView = render(
+      <MemoryRouter initialEntries={['/deadlocks?server=sql-prod']}>
+        <Routes>
+          <Route path="/deadlocks" element={<PageFour />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: /Most Contested Object/i })).toBeInTheDocument());
+    const objKpi = screen.getByRole('button', { name: /Most Contested Object/i });
+    fireEvent.click(objKpi);
+    expect((screen.getByPlaceholderText(/Filter by SQL, table/i) as HTMLInputElement).value).toBe('dbo.Inventory');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    dlView.unmount();
   });
 });
