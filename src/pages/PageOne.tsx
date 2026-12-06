@@ -42,18 +42,16 @@ import {
   SortDirection,
 } from '../components/Snapshots/SnapshotsTable';
 import {
-  applyTimeRangeToSearchParams,
   buildPreservedNavSearch,
   extractErrorMessage,
   parseCSVString,
-  parseTimeRangeFromSearchParams,
-  resolveTimeRange,
   setCSVParam,
   setOptionalParam,
   shiftTimeRange,
   toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
+import { useUrlTimeRange } from '../utils/useUrlTimeRange';
 import { ROUTES } from '../constants';
 import { prefixRoute } from '../utils/utils.routing';
 
@@ -223,9 +221,22 @@ const PageOne = () => {
   }>({ server: '', databases: [], statuses: [] });
   const [visibleSamples, setVisibleSamples] = useState<SnapshotSampleItem[]>([]);
 
-  const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
   const [autoRefreshMs, setAutoRefreshMs] = useState<number>(0);
   const [refreshCounter, setRefreshCounter] = useState(0);
+
+  const updateParams = useCallback(
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
+      const next = new URLSearchParams(searchParams);
+      mutator(next);
+      if (next.toString() === searchParams.toString()) {
+        return;
+      }
+      setSearchParams(next, { replace: !options?.push });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const { timeRange, handleTimeRangeChange, refreshTimeRange } = useUrlTimeRange(searchParams, updateParams);
 
   const startIso = timeRange.from.toISOString();
   const endIso = timeRange.to.toISOString();
@@ -253,21 +264,9 @@ const PageOne = () => {
   const error = summariesRequestKey && summariesState.key === summariesRequestKey ? summariesState.error : null;
 
   const handleRefresh = useCallback(() => {
-    setTimeRange((prev) => resolveTimeRange(prev));
+    refreshTimeRange();
     setRefreshCounter((c) => c + 1);
-  }, []);
-
-  const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
-      const next = new URLSearchParams(searchParams);
-      mutator(next);
-      if (next.toString() === searchParams.toString()) {
-        return;
-      }
-      setSearchParams(next, { replace: !options?.push });
-    },
-    [searchParams, setSearchParams]
-  );
+  }, [refreshTimeRange]);
 
   // Auto-refresh interval
   useEffect(() => {
@@ -489,14 +488,6 @@ const PageOne = () => {
     [filteredSummaries, timeRange, chartMetric]
   );
 
-  const handleTimeRangeChange = useCallback(
-    (next: TimeRange) => {
-      setTimeRange(next);
-      updateParams((p) => applyTimeRangeToSearchParams(p, next));
-    },
-    [updateParams]
-  );
-
   const handleSortChange = (field: SnapshotSortField) => {
     updateParams((p) => {
       if (sortField === field) {
@@ -557,9 +548,17 @@ const PageOne = () => {
             value={autoRefreshMs}
             onChange={(opt) => setAutoRefreshMs(opt?.value ?? 0)}
           />
-          <Button variant="secondary" fill="outline" onClick={handleRefresh} disabled={loading}>
-            <RefreshCw size={14} />
-          </Button>
+          <Tooltip content="Refresh">
+            <Button
+              variant="secondary"
+              fill="outline"
+              aria-label="Refresh"
+              onClick={handleRefresh}
+              disabled={loading}
+            >
+              <RefreshCw size={14} />
+            </Button>
+          </Tooltip>
           <TimeRangePicker
             value={timeRange}
             onChange={handleTimeRangeChange}
@@ -790,6 +789,7 @@ const PageOne = () => {
                 }
                 onToggleDatabase={(db) => updateParams((p) => toggleCSVParam(p, 'db', db))}
                 onVisibleSamplesChange={handleVisibleSamplesChange}
+                filterKey={`${onlyBlocking ? '1' : '0'}\0${waitFilter}`}
                 getQueryMetricsUrl={(queryHash, database) =>
                   `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
                     queryHash,

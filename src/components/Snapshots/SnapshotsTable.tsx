@@ -247,6 +247,14 @@ const getStyles = (theme: GrafanaTheme2) => ({
     background: ${theme.colors.background.secondary};
     font-size: ${theme.typography.bodySmall.fontSize};
   `,
+  pageSizeSelect: css`
+    padding: 2px 6px;
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.primary};
+    color: ${theme.colors.text.primary};
+    border: 1px solid ${theme.colors.border.medium};
+    font-size: ${theme.typography.bodySmall.fontSize};
+  `,
   emptyState: css`
     padding: ${theme.spacing(5)};
     text-align: center;
@@ -580,6 +588,7 @@ export const SnapshotsTable: React.FC<{
   onToggleWaitFilter?: (wait: string) => void;
   onToggleDatabase?: (db: string) => void;
   onVisibleSamplesChange?: (samples: SnapshotSampleItem[]) => void;
+  filterKey?: string;
   getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
 }> = ({
   summaries,
@@ -599,10 +608,22 @@ export const SnapshotsTable: React.FC<{
   onToggleWaitFilter,
   onToggleDatabase,
   onVisibleSamplesChange,
+  filterKey = '',
   getQueryMetricsUrl,
 }) => {
   const styles = useStyles2(getStyles);
-  const [page, setPage] = useState(1);
+  const [pageState, setPageState] = useState<{ filterKey: string; page: number }>({ filterKey, page: 1 });
+  const page = pageState.filterKey === filterKey ? pageState.page : 1;
+  const setPage = useCallback(
+    (updater: number | ((prev: number) => number)) => {
+      setPageState((prev) => {
+        const cur = prev.filterKey === filterKey ? prev.page : 1;
+        const next = typeof updater === 'function' ? updater(cur) : updater;
+        return { filterKey, page: next };
+      });
+    },
+    [filterKey]
+  );
   const [pageSize, setPageSize] = useState(25);
   const [samplesCache, setSamplesCache] = useState<Record<string, SnapshotSampleItem[]>>({});
   const [samplesLoading, setSamplesLoading] = useState<Record<string, boolean>>({});
@@ -731,7 +752,7 @@ export const SnapshotsTable: React.FC<{
       const targetPage = Math.floor(idx / pageSize) + 1;
       setPage(targetPage);
     }
-  }, [expandedSnapId, sortedSummaries, pageSize]);
+  }, [expandedSnapId, sortedSummaries, pageSize, setPage]);
 
   const totalPages = Math.max(1, Math.ceil(sortedSummaries.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -766,12 +787,12 @@ export const SnapshotsTable: React.FC<{
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           Rows:
           <select
+            className={styles.pageSizeSelect}
             value={pageSize}
             onChange={(e) => {
               setPageSize(Number(e.target.value));
               setPage(1);
             }}
-            style={{ padding: '2px 6px', borderRadius: 3 }}
           >
             <option value={25}>25</option>
             <option value={50}>50</option>

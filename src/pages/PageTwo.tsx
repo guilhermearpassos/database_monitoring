@@ -13,9 +13,10 @@ import {
   MultiCombobox,
   Switch,
   TimeRangePicker,
+  Tooltip,
   useStyles2,
 } from '@grafana/ui';
-import { GrafanaTheme2, TimeRange } from '@grafana/data';
+import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
 import { Activity, BarChart3, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
 import { DetailsTabId, QueryDetailsComponent } from '../components/QueryDetails/Details';
@@ -29,18 +30,16 @@ import {
   sortPlanAnalysisItems,
 } from '../components/PlanAnalysis/PlanAnalysisTable';
 import {
-  applyTimeRangeToSearchParams,
   buildPreservedNavSearch,
   extractErrorMessage,
   parseCSVString,
-  parseTimeRangeFromSearchParams,
-  resolveTimeRange,
   setCSVParam,
   setOptionalParam,
   shiftTimeRange,
   toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
+import { useUrlTimeRange } from '../utils/useUrlTimeRange';
 import { ROUTES } from '../constants';
 import { prefixRoute } from '../utils/utils.routing';
 
@@ -177,8 +176,22 @@ const PageTwo = () => {
   const drawerInitialTab: DetailsTabId =
     rawDrawerTab === 'overview' || rawDrawerTab === 'blocking' || rawDrawerTab === 'history' ? rawDrawerTab : 'plan';
 
-  const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
   const [refreshCounter, setRefreshCounter] = useState(0);
+
+  const updateParams = useCallback(
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
+      const next = new URLSearchParams(searchParams);
+      mutator(next);
+      if (next.toString() === searchParams.toString()) {
+        return;
+      }
+      setSearchParams(next, { replace: !options?.push });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const { timeRange, handleTimeRangeChange, refreshTimeRange } = useUrlTimeRange(searchParams, updateParams);
+
   const startIso = timeRange.from.toISOString();
   const endIso = timeRange.to.toISOString();
   const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
@@ -212,21 +225,9 @@ const PageTwo = () => {
   const error = plansRequestKey && plansState.key === plansRequestKey ? plansState.error : null;
 
   const handleRefresh = useCallback(() => {
-    setTimeRange((prev) => resolveTimeRange(prev));
+    refreshTimeRange();
     setRefreshCounter((c) => c + 1);
-  }, []);
-
-  const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
-      const next = new URLSearchParams(searchParams);
-      mutator(next);
-      if (next.toString() === searchParams.toString()) {
-        return;
-      }
-      setSearchParams(next, { replace: !options?.push });
-    },
-    [searchParams, setSearchParams]
-  );
+  }, [refreshTimeRange]);
 
   // Load servers for time range
   useEffect(() => {
@@ -412,14 +413,6 @@ const PageTwo = () => {
       .map((db) => ({ label: db, value: db }));
   }, [availableDatabases, selectedDatabases]);
 
-  const handleTimeRangeChange = useCallback(
-    (next: TimeRange) => {
-      setTimeRange(next);
-      updateParams((p) => applyTimeRangeToSearchParams(p, next));
-    },
-    [updateParams]
-  );
-
   const handleSortChange = (field: PlanSortField) => {
     updateParams((p) => {
       if (sortField === field) {
@@ -469,9 +462,17 @@ const PageTwo = () => {
             <ShieldAlert size={14} />
             <span style={{ marginLeft: 6 }}>Deadlocks</span>
           </NavLinkButton>
-          <Button variant="secondary" fill="outline" onClick={handleRefresh} disabled={loading}>
-            <RefreshCw size={14} />
-          </Button>
+          <Tooltip content="Refresh">
+            <Button
+              variant="secondary"
+              fill="outline"
+              aria-label="Refresh"
+              onClick={handleRefresh}
+              disabled={loading}
+            >
+              <RefreshCw size={14} />
+            </Button>
+          </Tooltip>
           <TimeRangePicker
             value={timeRange}
             onChange={handleTimeRangeChange}
@@ -662,6 +663,7 @@ const PageTwo = () => {
             selectedIssues={selectedIssues}
             onToggleDatabase={(db) => updateParams((p) => toggleCSVParam(p, 'db', db))}
             onToggleIssue={(issue) => updateParams((p) => toggleCSVParam(p, 'issues', issue))}
+            filterKey={`${selectedServer}\0${dbParam}\0${issuesParam}\0${onlyWithLocks ? '1' : '0'}\0${searchQuery}`}
             timeRange={timeRange}
           />
         </>

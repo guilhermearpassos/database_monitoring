@@ -186,6 +186,14 @@ const getStyles = (theme: GrafanaTheme2) => ({
     background: ${theme.colors.background.secondary};
     font-size: ${theme.typography.bodySmall.fontSize};
   `,
+  pageSizeSelect: css`
+    padding: 2px 6px;
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.primary};
+    color: ${theme.colors.text.primary};
+    border: 1px solid ${theme.colors.border.medium};
+    font-size: ${theme.typography.bodySmall.fontSize};
+  `,
   emptyState: css`
     padding: ${theme.spacing(5)};
     text-align: center;
@@ -240,6 +248,7 @@ export const PlanAnalysisTable: React.FC<{
   selectedIssues?: string[];
   onToggleDatabase?: (db: string) => void;
   onToggleIssue?: (issue: string) => void;
+  filterKey?: string;
   timeRange: TimeRange;
 }> = ({
   plans,
@@ -253,10 +262,19 @@ export const PlanAnalysisTable: React.FC<{
   selectedIssues = [],
   onToggleDatabase,
   onToggleIssue,
+  filterKey = '',
   timeRange,
 }) => {
   const styles = useStyles2(getStyles);
-  const [page, setPage] = useState(1);
+  const [pageState, setPageState] = useState<{ filterKey: string; page: number }>({ filterKey, page: 1 });
+  const page = pageState.filterKey === filterKey ? pageState.page : 1;
+  const setPage = (updater: number | ((prev: number) => number)) => {
+    setPageState((prev) => {
+      const cur = prev.filterKey === filterKey ? prev.page : 1;
+      const next = typeof updater === 'function' ? updater(cur) : updater;
+      return { filterKey, page: next };
+    });
+  };
   const [pageSize, setPageSize] = useState(25);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -350,12 +368,12 @@ export const PlanAnalysisTable: React.FC<{
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             Rows:
             <select
+              className={styles.pageSizeSelect}
               value={pageSize}
               onChange={(e) => {
                 setPageSize(Number(e.target.value));
                 setPage(1);
               }}
-              style={{ padding: '2px 6px', borderRadius: 3 }}
             >
               <option value={25}>25</option>
               <option value={50}>50</option>

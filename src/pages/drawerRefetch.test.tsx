@@ -1211,4 +1211,69 @@ describe('Table auto-refetch regression on drawer close', () => {
     expect(within(planDialog).getByRole('button', { name: 'Copy Sample ID' })).toBeInTheDocument();
     planView.unmount();
   });
+
+  test('Deadlocks search input debounces backend requests until settled or Enter is pressed', async () => {
+    render(
+      <MemoryRouter initialEntries={['/deadlocks?server=sql-prod']}>
+        <Routes>
+          <Route path="/deadlocks" element={<PageFour />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByText('UPDATE dbo.Inventory SET Qty = Qty - 1;')).toBeInTheDocument());
+    expect(countFetches('/resources/deadlocks?')).toBe(1);
+    expect(countFetches('/resources/deadlocksSummary?')).toBe(1);
+
+    const searchInput = screen.getByPlaceholderText(/Filter by SQL, table/i);
+    fireEvent.change(searchInput, { target: { value: 'I' } });
+    fireEvent.change(searchInput, { target: { value: 'In' } });
+    fireEvent.change(searchInput, { target: { value: 'Inv' } });
+
+    // Input reflects typing immediately without firing per-keystroke requests
+    expect((searchInput as HTMLInputElement).value).toBe('Inv');
+    expect(countFetches('/resources/deadlocks?')).toBe(1);
+    expect(countFetches('/resources/deadlocksSummary?')).toBe(1);
+
+    // Pressing Enter flushes immediately as a single pair of requests
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await waitFor(() => expect(countFetches('/resources/deadlocks?')).toBe(2));
+    expect(countFetches('/resources/deadlocksSummary?')).toBe(2);
+  });
+
+  test('QuerySamplesPanel renders valid rgba() wait event colors', async () => {
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((req: { url: string }) => {
+      if (req.url.includes('/resources/querySamples?')) {
+        return of({
+          data: {
+            total_samples: 10,
+            wait_events: [{ wait_type: 'LCK_M_X', sample_count: 10, share_pct: 100, avg_wait_ms: 420 }],
+            callers: [],
+            samples: [],
+          },
+        });
+      }
+      if (req.url.includes('/resources/queryPlans?')) {
+        return of({ data: { plans: [] } });
+      }
+      return baseImpl(req);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/query_metrics?server=sql-prod&queryHash=0xmetric1&tab=waits']}>
+        <Routes>
+          <Route path="/query_metrics" element={<PageThree />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    const barSegment = await waitFor(() => {
+      const el = dialog.querySelector('[title="LCK_M_X: 100.0%"]') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(barSegment.style.background).toContain('rgba(');
+  });
 });

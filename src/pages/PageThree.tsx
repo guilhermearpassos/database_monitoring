@@ -13,9 +13,10 @@ import {
   MultiCombobox,
   Switch,
   TimeRangePicker,
+  Tooltip,
   useStyles2,
 } from '@grafana/ui';
-import { GrafanaTheme2, TimeRange } from '@grafana/data';
+import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
 import { Activity, FileSearch, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
 import {
@@ -32,21 +33,26 @@ import { QueryMetricDrawer, QueryMetricDrawerTab } from '../components/QueryMetr
 import { DrawerNavControls } from '../components/DrawerNavControls';
 import { NavLinkButton } from '../components/NavLinkButton';
 import {
-  applyTimeRangeToSearchParams,
   buildPreservedNavSearch,
   extractErrorMessage,
   parseCSVString,
-  parseTimeRangeFromSearchParams,
-  resolveTimeRange,
   setCSVParam,
   setOptionalParam,
   shiftTimeRange,
   toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
+import { useUrlTimeRange } from '../utils/useUrlTimeRange';
 import { ROUTES } from '../constants';
 import { prefixRoute } from '../utils/utils.routing';
 import { formatDurationMs } from '../utils/sqlHelpers';
+
+const AUTO_REFRESH_OPTIONS: Array<ComboboxOption<number>> = [
+  { label: 'Auto-refresh: Off', value: 0 },
+  { label: 'Every 10s', value: 10000 },
+  { label: 'Every 30s', value: 30000 },
+  { label: 'Every 1m', value: 60000 },
+];
 
 const ISSUE_OPTIONS: Array<ComboboxOption<string>> = METRIC_ISSUE_FLAGS.map((f) => ({
   label: f.label,
@@ -187,8 +193,23 @@ const PageThree = () => {
       ? rawDrawerTab
       : 'details';
 
-  const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
+  const [autoRefreshMs, setAutoRefreshMs] = useState<number>(0);
   const [refreshCounter, setRefreshCounter] = useState(0);
+
+  const updateParams = useCallback(
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
+      const next = new URLSearchParams(searchParams);
+      mutator(next);
+      if (next.toString() === searchParams.toString()) {
+        return;
+      }
+      setSearchParams(next, { replace: !options?.push });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const { timeRange, handleTimeRangeChange, refreshTimeRange } = useUrlTimeRange(searchParams, updateParams);
+
   const startIso = timeRange.from.toISOString();
   const endIso = timeRange.to.toISOString();
   const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
@@ -220,21 +241,19 @@ const PageThree = () => {
   const error = metricsRequestKey && metricsState.key === metricsRequestKey ? metricsState.error : null;
 
   const handleRefresh = useCallback(() => {
-    setTimeRange((prev) => resolveTimeRange(prev));
+    refreshTimeRange();
     setRefreshCounter((c) => c + 1);
-  }, []);
+  }, [refreshTimeRange]);
 
-  const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
-      const next = new URLSearchParams(searchParams);
-      mutator(next);
-      if (next.toString() === searchParams.toString()) {
-        return;
-      }
-      setSearchParams(next, { replace: !options?.push });
-    },
-    [searchParams, setSearchParams]
-  );
+  useEffect(() => {
+    if (!autoRefreshMs || !selectedServer) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      handleRefresh();
+    }, autoRefreshMs);
+    return () => window.clearInterval(id);
+  }, [autoRefreshMs, selectedServer, handleRefresh]);
 
   useEffect(() => {
     let cancelled = false;
@@ -500,14 +519,6 @@ const PageThree = () => {
     Boolean(directMetricKey) &&
     directMetricState.key !== directMetricKey;
 
-  const handleTimeRangeChange = useCallback(
-    (next: TimeRange) => {
-      setTimeRange(next);
-      updateParams((p) => applyTimeRangeToSearchParams(p, next));
-    },
-    [updateParams]
-  );
-
   const handleAggModeChange = (nextMode: QueryMetricsAggregationMode) => {
     updateParams((p) => {
       setOptionalParam(p, 'agg', nextMode === 'total' ? null : nextMode);
@@ -601,9 +612,23 @@ const PageThree = () => {
             <ShieldAlert size={14} />
             <span style={{ marginLeft: 6 }}>Deadlocks</span>
           </NavLinkButton>
-          <Button variant="secondary" fill="outline" onClick={handleRefresh} disabled={loading}>
-            <RefreshCw size={14} />
-          </Button>
+          <Combobox<number>
+            width={20}
+            options={AUTO_REFRESH_OPTIONS}
+            value={autoRefreshMs}
+            onChange={(opt) => setAutoRefreshMs(opt?.value ?? 0)}
+          />
+          <Tooltip content="Refresh">
+            <Button
+              variant="secondary"
+              fill="outline"
+              aria-label="Refresh"
+              onClick={handleRefresh}
+              disabled={loading}
+            >
+              <RefreshCw size={14} />
+            </Button>
+          </Tooltip>
           <TimeRangePicker
             value={timeRange}
             onChange={handleTimeRangeChange}
@@ -788,6 +813,7 @@ const PageThree = () => {
             selectedIssues={selectedIssues}
             onToggleDatabase={(db) => updateParams((p) => toggleCSVParam(p, 'db', db))}
             onToggleIssue={(issue) => updateParams((p) => toggleCSVParam(p, 'issues', issue))}
+            filterKey={`${selectedServer}\0${dbParam}\0${issuesParam}\0${onlyWithIssues ? '1' : '0'}\0${minExecs}\0${searchQuery}`}
           />
         </>
       )}

@@ -21,7 +21,7 @@ import {
   useStyles2,
 } from '@grafana/ui';
 import { Observable } from 'rxjs';
-import { BarChart3, RefreshCw } from 'lucide-react';
+import { BarChart3, RefreshCw, RotateCcw } from 'lucide-react';
 import { PLAN_SHAPE_COLORS, QueryMetricsSeriesPoint } from './types';
 import { MyGraph } from '../../pages/graph';
 import { formatDurationMs } from '../../utils/sqlHelpers';
@@ -339,7 +339,12 @@ export const QueryHistoryChart: React.FC<{
   const [selectedMetric, setSelectedMetric] = useState<HistoryChartMetric>(initialMetric);
   const [splitEnabled, setSplitEnabled] = useState<boolean>(splitByPlan);
   const [refreshCounter, setRefreshCounter] = useState(0);
-  const resolvedRange = useMemo(() => resolveTimeRange(timeRange), [timeRange]);
+  const resolvedParentRange = useMemo(() => resolveTimeRange(timeRange), [timeRange]);
+  const parentRangeKey = `${resolvedParentRange.from.valueOf()}\0${resolvedParentRange.to.valueOf()}`;
+  const [zoomState, setZoomState] = useState<{ parentKey: string; range: TimeRange } | null>(null);
+  const activeZoomRange = zoomState && zoomState.parentKey === parentRangeKey ? zoomState.range : null;
+  const effectiveTimeRange = activeZoomRange ?? timeRange;
+  const resolvedRange = useMemo(() => resolveTimeRange(effectiveTimeRange), [effectiveTimeRange]);
   const startIso = resolvedRange.from.toISOString();
   const endIso = resolvedRange.to.toISOString();
   const requestKey =
@@ -481,6 +486,12 @@ export const QueryHistoryChart: React.FC<{
           <Button size="sm" variant="secondary" fill="outline" onClick={() => setRefreshCounter((c) => c + 1)} disabled={loading}>
             <RefreshCw size={13} />
           </Button>
+          {activeZoomRange && (
+            <Button size="sm" variant="secondary" fill="outline" onClick={() => setZoomState(null)}>
+              <RotateCcw size={12} />
+              <span style={{ marginLeft: 5 }}>Reset zoom</span>
+            </Button>
+          )}
         </div>
 
         {getQueryMetricsUrl && queryHash && (
@@ -526,8 +537,8 @@ export const QueryHistoryChart: React.FC<{
             data={chartConfig.frames}
             loadingState={LoadingState.Done}
             eventBus={eventBus}
-            timeRange={timeRange}
-            onTimeRangeChange={() => {}}
+            timeRange={effectiveTimeRange}
+            onTimeRangeChange={(next) => setZoomState({ parentKey: parentRangeKey, range: next })}
             height={height}
             drawStyle={chartConfig.drawStyle}
             stacked={chartConfig.stacked}
@@ -544,8 +555,8 @@ export const QueryHistoryChart: React.FC<{
                 data={throughputConfig.frames}
                 loadingState={LoadingState.Done}
                 eventBus={eventBus}
-                timeRange={timeRange}
-                onTimeRangeChange={() => {}}
+                timeRange={effectiveTimeRange}
+                onTimeRangeChange={(next) => setZoomState({ parentKey: parentRangeKey, range: next })}
                 height={110}
                 drawStyle={throughputConfig.drawStyle}
                 stacked={throughputConfig.stacked}

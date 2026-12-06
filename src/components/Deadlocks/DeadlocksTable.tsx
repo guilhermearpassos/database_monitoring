@@ -173,6 +173,14 @@ const getStyles = (theme: GrafanaTheme2) => ({
     background: ${theme.colors.background.secondary};
     font-size: ${theme.typography.bodySmall.fontSize};
   `,
+  pageSizeSelect: css`
+    padding: 2px 6px;
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.primary};
+    color: ${theme.colors.text.primary};
+    border: 1px solid ${theme.colors.border.medium};
+    font-size: ${theme.typography.bodySmall.fontSize};
+  `,
   emptyState: css`
     padding: ${theme.spacing(5)};
     text-align: center;
@@ -326,11 +334,11 @@ export const DeadlocksTable: React.FC<{
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             Rows:
             <select
+              className={styles.pageSizeSelect}
               value={pageSize}
               onChange={(e) => {
                 onPageSizeChange(Number(e.target.value));
               }}
-              style={{ padding: '2px 6px', borderRadius: 3 }}
             >
               <option value={25}>25</option>
               <option value={50}>50</option>

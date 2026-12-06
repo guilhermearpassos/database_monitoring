@@ -12,6 +12,7 @@ import {
   LoadingPlaceholder,
   MultiCombobox,
   TimeRangePicker,
+  Tooltip,
   useStyles2,
 } from '@grafana/ui';
 import { GrafanaTheme2, TimeRange } from '@grafana/data';
@@ -32,21 +33,26 @@ import { DeadlocksTimeline } from '../components/Deadlocks/DeadlocksTimeline';
 import { DrawerNavControls } from '../components/DrawerNavControls';
 import { NavLinkButton } from '../components/NavLinkButton';
 import {
-  applyTimeRangeToSearchParams,
   buildPreservedNavSearch,
   extractErrorMessage,
   parseCSVString,
-  parseTimeRangeFromSearchParams,
-  resolveTimeRange,
   setCSVParam,
   setOptionalParam,
   shiftTimeRange,
   toggleCSVParam,
   zoomOutTimeRange,
 } from '../utils/urlState';
+import { useUrlTimeRange } from '../utils/useUrlTimeRange';
 import { ROUTES } from '../constants';
 import { prefixRoute } from '../utils/utils.routing';
 import { formatDurationMs } from '../utils/sqlHelpers';
+
+const AUTO_REFRESH_OPTIONS: Array<ComboboxOption<number>> = [
+  { label: 'Auto-refresh: Off', value: 0 },
+  { label: 'Every 10s', value: 10000 },
+  { label: 'Every 30s', value: 30000 },
+  { label: 'Every 1m', value: 60000 },
+];
 
 const PATTERN_OPTIONS: Array<ComboboxOption<string>> = DEADLOCK_PATTERN_OPTIONS.map((p) => ({
   label: p.label,
@@ -183,8 +189,32 @@ const PageFour = () => {
   const drawerTab: DeadlockDrawerTab =
     rawDrawerTab === 'processes' || rawDrawerTab === 'resources' || rawDrawerTab === 'xml' ? rawDrawerTab : 'graph';
 
-  const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
+  const [autoRefreshMs, setAutoRefreshMs] = useState<number>(0);
   const [refreshCounter, setRefreshCounter] = useState(0);
+  const [searchDraft, setSearchDraft] = useState<{ syncedFromUrl: string; value: string }>({
+    syncedFromUrl: searchQuery,
+    value: searchQuery,
+  });
+  const inputSearchValue = searchDraft.syncedFromUrl === searchQuery ? searchDraft.value : searchQuery;
+
+  const updateParams = useCallback(
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
+      const next = new URLSearchParams(searchParams);
+      mutator(next);
+      if (next.toString() === searchParams.toString()) {
+        return;
+      }
+      setSearchParams(next, { replace: !options?.push });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const {
+    timeRange,
+    handleTimeRangeChange: baseTimeRangeChange,
+    refreshTimeRange,
+  } = useUrlTimeRange(searchParams, updateParams);
+
   const startIso = timeRange.from.toISOString();
   const endIso = timeRange.to.toISOString();
   const serversRequestKey = `${startIso}\0${endIso}\0${refreshCounter}`;
@@ -232,21 +262,33 @@ const PageFour = () => {
   const error = deadlocksRequestKey && deadlocksState.key === deadlocksRequestKey ? deadlocksState.error : null;
 
   const handleRefresh = useCallback(() => {
-    setTimeRange((prev) => resolveTimeRange(prev));
+    refreshTimeRange();
     setRefreshCounter((c) => c + 1);
-  }, []);
+  }, [refreshTimeRange]);
 
-  const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
-      const next = new URLSearchParams(searchParams);
-      mutator(next);
-      if (next.toString() === searchParams.toString()) {
-        return;
-      }
-      setSearchParams(next, { replace: !options?.push });
-    },
-    [searchParams, setSearchParams]
-  );
+  useEffect(() => {
+    if (!autoRefreshMs || !selectedServer) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      handleRefresh();
+    }, autoRefreshMs);
+    return () => window.clearInterval(id);
+  }, [autoRefreshMs, selectedServer, handleRefresh]);
+
+  // Debounce search text updates before mutating URL & firing backend summary/list requests
+  useEffect(() => {
+    if (inputSearchValue === searchQuery) {
+      return;
+    }
+    const id = window.setTimeout(() => {
+      updateParams((p) => {
+        setOptionalParam(p, 'q', inputSearchValue);
+        p.delete('page');
+      });
+    }, 300);
+    return () => window.clearTimeout(id);
+  }, [inputSearchValue, searchQuery, updateParams]);
 
   useEffect(() => {
     let cancelled = false;
@@ -632,13 +674,9 @@ const PageFour = () => {
 
   const handleTimeRangeChange = useCallback(
     (next: TimeRange) => {
-      setTimeRange(next);
-      updateParams((p) => {
-        applyTimeRangeToSearchParams(p, next);
-        p.delete('page');
-      });
+      baseTimeRangeChange(next, (p) => p.delete('page'));
     },
-    [updateParams]
+    [baseTimeRangeChange]
   );
 
   const handleSortChange = (field: DeadlocksSortField) => {
@@ -696,7 +734,11 @@ const PageFour = () => {
     })}`;
 
   const hasActiveFilters =
-    selectedDatabases.length > 0 || selectedPatterns.length > 0 || searchQuery.length > 0 || queryHashFilter.length > 0;
+    selectedDatabases.length > 0 ||
+    selectedPatterns.length > 0 ||
+    searchQuery.length > 0 ||
+    inputSearchValue.length > 0 ||
+    queryHashFilter.length > 0;
 
   return (
     <PluginPage>
@@ -734,9 +776,23 @@ const PageFour = () => {
             <BarChart3 size={14} />
             <span style={{ marginLeft: 6 }}>Query Metrics</span>
           </NavLinkButton>
-          <Button variant="secondary" fill="outline" onClick={handleRefresh} disabled={loading}>
-            <RefreshCw size={14} />
-          </Button>
+          <Combobox<number>
+            width={20}
+            options={AUTO_REFRESH_OPTIONS}
+            value={autoRefreshMs}
+            onChange={(opt) => setAutoRefreshMs(opt?.value ?? 0)}
+          />
+          <Tooltip content="Refresh">
+            <Button
+              variant="secondary"
+              fill="outline"
+              aria-label="Refresh"
+              onClick={handleRefresh}
+              disabled={loading}
+            >
+              <RefreshCw size={14} />
+            </Button>
+          </Tooltip>
           <TimeRangePicker
             value={timeRange}
             onChange={handleTimeRangeChange}
@@ -816,13 +872,16 @@ const PageFour = () => {
             <span className={styles.filterLabel}>Search SQL / Table / Index / App / SPID</span>
             <Input
               prefix={<Search size={14} />}
-              value={searchQuery}
-              onChange={(e) =>
-                updateParams((p) => {
-                  setOptionalParam(p, 'q', e.currentTarget.value);
-                  p.delete('page');
-                })
-              }
+              value={inputSearchValue}
+              onChange={(e) => setSearchDraft({ syncedFromUrl: searchQuery, value: e.currentTarget.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  updateParams((p) => {
+                    setOptionalParam(p, 'q', inputSearchValue);
+                    p.delete('page');
+                  });
+                }
+              }}
               placeholder="Filter by SQL, table, index, login, SPID..."
             />
           </div>
@@ -849,15 +908,16 @@ const PageFour = () => {
               size="sm"
               variant="secondary"
               fill="text"
-              onClick={() =>
+              onClick={() => {
+                setSearchDraft({ syncedFromUrl: '', value: '' });
                 updateParams((p) => {
                   p.delete('db');
                   p.delete('patterns');
                   p.delete('q');
                   p.delete('queryHash');
                   p.delete('page');
-                })
-              }
+                });
+              }}
             >
               <X size={13} />
               <span style={{ marginLeft: 4 }}>Clear Filters</span>

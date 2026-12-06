@@ -300,7 +300,7 @@ export const QuerySamplesPanel: React.FC<{
                   key={w.wait_type}
                   style={{
                     width: `${Math.max(2, w.share_pct)}%`,
-                    background: getWaitEventColor(w.wait_type),
+                    background: `rgba(${getWaitEventColor(w.wait_type)})`,
                   }}
                   title={`${w.wait_type}: ${w.share_pct.toFixed(1)}%`}
                 />
@@ -310,7 +310,7 @@ export const QuerySamplesPanel: React.FC<{
               <div key={w.wait_type} style={{ marginBottom: 8 }}>
                 <div className={styles.header} style={{ marginBottom: 0 }}>
                   <span className={styles.flex}>
-                    <span className={styles.dot} style={{ background: getWaitEventColor(w.wait_type) }} />
+                    <span className={styles.dot} style={{ background: `rgba(${getWaitEventColor(w.wait_type)})` }} />
                     <span className={styles.mono}>{w.wait_type}</span>
                   </span>
                   <span className={styles.mono}>
@@ -322,7 +322,7 @@ export const QuerySamplesPanel: React.FC<{
                     style={{
                       width: `${w.share_pct}%`,
                       height: '100%',
-                      background: getWaitEventColor(w.wait_type),
+                      background: `rgba(${getWaitEventColor(w.wait_type)})`,
                     }}
                   />
                 </div>
@@ -453,7 +453,7 @@ export const QuerySamplesPanel: React.FC<{
                   <td className={styles.mono}>{s.wait_event || 'RUNNING'}</td>
                   <td className={styles.num}>{formatDurationMs(s.elapsed_ms)}</td>
                   <td className={styles.mono}>{s.program_name || s.host_name || '—'}</td>
-                  <td>{s.trace_id ? <TempoTraceLink traceId={s.trace_id} /> : '—'}</td>
+                  <td>{s.trace_id ? <TempoTraceLink traceId={s.trace_id} timeRange={timeRange} compact /> : '—'}</td>
                   {getSnapshotSampleUrl && (
                     <td style={{ whiteSpace: 'nowrap' }}>
                       {s.snap_id && s.sample_id ? (
