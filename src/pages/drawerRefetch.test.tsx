@@ -387,6 +387,161 @@ describe('Table auto-refetch regression on drawer close', () => {
     expect(countFetches('/resources/snapshotSamples')).toBe(1);
   });
 
+  test('Snapshots top-level sample filters and active tab persist when switching between snapshots without re-fetching summaries', async () => {
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((req: { url: string }) => {
+      if (req.url.includes('/resources/snapshotSummaries')) {
+        return of({
+          data: [
+            {
+              id: 'snap-1',
+              timestamp: '2026-11-27T10:00:00Z',
+              connections: 5,
+              blockers: 1,
+              waiters: 1,
+              wait_duration_ms: 1500,
+              connections_by_wait_event: { LCK_M_X: 2 },
+              time_ms_by_wait_event: { LCK_M_X: 1500 },
+            },
+            {
+              id: 'snap-2',
+              timestamp: '2026-11-27T10:01:00Z',
+              connections: 8,
+              blockers: 0,
+              waiters: 0,
+              wait_duration_ms: 400,
+              connections_by_wait_event: { '': 8 },
+              time_ms_by_wait_event: {},
+            },
+          ],
+        });
+      }
+      if (req.url.includes('/resources/snapshotSamples?snapId=snap-1')) {
+        return of({
+          data: [
+            {
+              snap_id: 'snap-1',
+              sample_id: 's1-orders',
+              session_id: '52',
+              database: 'OrdersDB',
+              status: 'suspended',
+              wait_event: 'LCK_M_X',
+              wait_time_ms: 1200,
+              elapsed_ms: 2500,
+              text: 'SELECT * FROM OrdersDB.dbo.Orders',
+              user: 'app_user',
+              program_name: 'OrdersSvc',
+              is_blocked: false,
+              is_blocker: true,
+              blocked_by: '',
+              blocked_sessions: ['53'],
+              query_hash: '0xabc',
+            },
+            {
+              snap_id: 'snap-1',
+              sample_id: 's1-billing',
+              session_id: '54',
+              database: 'BillingDB',
+              status: 'running',
+              wait_event: '',
+              wait_time_ms: 0,
+              elapsed_ms: 300,
+              text: 'SELECT * FROM BillingDB.dbo.Invoices',
+              user: 'billing_user',
+              program_name: 'BillingSvc',
+              is_blocked: false,
+              is_blocker: false,
+              blocked_by: '',
+              blocked_sessions: [],
+              query_hash: '0xdef',
+            },
+          ],
+        });
+      }
+      if (req.url.includes('/resources/snapshotSamples?snapId=snap-2')) {
+        return of({
+          data: [
+            {
+              snap_id: 'snap-2',
+              sample_id: 's2-orders',
+              session_id: '60',
+              database: 'OrdersDB',
+              status: 'running',
+              wait_event: '',
+              wait_time_ms: 0,
+              elapsed_ms: 800,
+              text: 'UPDATE OrdersDB.dbo.Orders SET Status = 2',
+              user: 'app_user',
+              program_name: 'OrdersSvc',
+              is_blocked: false,
+              is_blocker: false,
+              blocked_by: '',
+              blocked_sessions: [],
+              query_hash: '0x999',
+            },
+            {
+              snap_id: 'snap-2',
+              sample_id: 's2-billing',
+              session_id: '61',
+              database: 'BillingDB',
+              status: 'running',
+              wait_event: '',
+              wait_time_ms: 0,
+              elapsed_ms: 200,
+              text: 'SELECT * FROM BillingDB.dbo.Payments',
+              user: 'billing_user',
+              program_name: 'BillingSvc',
+              is_blocked: false,
+              is_blocker: false,
+              blocked_by: '',
+              blocked_sessions: [],
+              query_hash: '0x888',
+            },
+          ],
+        });
+      }
+      return baseImpl(req);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/snapshots?server=sql-prod&db=OrdersDB']}>
+        <Routes>
+          <Route path="/snapshots" element={<PageOne />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.getByText('1.50 s')).toBeInTheDocument());
+    expect(countFetches('/resources/snapshotSummaries')).toBe(1);
+
+    // Top nav links preserve db=OrdersDB
+    expect(screen.getByRole('link', { name: /Plan Analysis/i }).getAttribute('href')).toContain('db=OrdersDB');
+
+    // Expand snap-1 -> OrdersDB filter from URL is already applied
+    fireEvent.click(screen.getByText('1.50 s').closest('tr')!);
+    await waitFor(() => expect(screen.getByText('SELECT * FROM OrdersDB.dbo.Orders')).toBeInTheDocument());
+    expect(screen.queryByText('SELECT * FROM BillingDB.dbo.Invoices')).not.toBeInTheDocument();
+
+    // Switch to snap-2 -> OrdersDB filter persists automatically without reapplying!
+    fireEvent.click(screen.getByText('400 ms').closest('tr')!);
+    await waitFor(() => expect(screen.getByText('UPDATE OrdersDB.dbo.Orders SET Status = 2')).toBeInTheDocument());
+    expect(screen.queryByText('SELECT * FROM BillingDB.dbo.Payments')).not.toBeInTheDocument();
+
+    // Type top-level sample search filter -> filters snap-2 without refetching summaries
+    fireEvent.change(screen.getByPlaceholderText(/Search SQL, session, user/i), { target: { value: 'Status = 2' } });
+    expect(screen.getByText('UPDATE OrdersDB.dbo.Orders SET Status = 2')).toBeInTheDocument();
+    expect(countFetches('/resources/snapshotSummaries')).toBe(1);
+
+    // Switch back to snap-1 -> search filter still active (hides Orders select), Clear sample filters restores all rows
+    fireEvent.click(screen.getByText('1.50 s').closest('tr')!);
+    await waitFor(() => expect(screen.getByText(/No samples match the current filter/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /Clear sample filters/i }));
+    await waitFor(() => expect(screen.getByText('SELECT * FROM BillingDB.dbo.Invoices')).toBeInTheDocument());
+    expect(screen.getByText('SELECT * FROM OrdersDB.dbo.Orders')).toBeInTheDocument();
+    expect(countFetches('/resources/snapshotSummaries')).toBe(1);
+  });
+
   test('Plan Analysis page does not re-fetch plans when opening/closing details drawer, sorting, or searching', async () => {
     render(
       <MemoryRouter initialEntries={['/plan_analysis?server=sql-prod']}>

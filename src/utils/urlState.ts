@@ -134,7 +134,7 @@ export function setOptionalParam(params: URLSearchParams, key: string, value: st
 
 export function buildPreservedNavSearch(params: URLSearchParams, overrides?: Record<string, string | null | undefined>): string {
   const next = new URLSearchParams();
-  for (const key of ['server', 'from', 'to']) {
+  for (const key of ['server', 'from', 'to', 'db']) {
     const val = params.get(key);
     if (val) {
       next.set(key, val);
