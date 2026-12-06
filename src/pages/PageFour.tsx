@@ -27,8 +27,9 @@ import {
   SortDirection,
 } from '../components/Deadlocks/types';
 import { DeadlocksTable } from '../components/Deadlocks/DeadlocksTable';
-import { DeadlockDrawer } from '../components/Deadlocks/DeadlockDrawer';
+import { DeadlockDrawer, DeadlockDrawerTab } from '../components/Deadlocks/DeadlockDrawer';
 import { DeadlocksTimeline } from '../components/Deadlocks/DeadlocksTimeline';
+import { DrawerNavControls } from '../components/DrawerNavControls';
 import { NavLinkButton } from '../components/NavLinkButton';
 import {
   applyTimeRangeToSearchParams,
@@ -178,6 +179,9 @@ const PageFour = () => {
   const rawPageSize = Number(searchParams.get('pageSize') || '25') || 25;
   const pageSize = rawPageSize === 50 || rawPageSize === 100 ? rawPageSize : 25;
   const selectedDeadlockId = searchParams.get('deadlockId') || '';
+  const rawDrawerTab = searchParams.get('tab');
+  const drawerTab: DeadlockDrawerTab =
+    rawDrawerTab === 'processes' || rawDrawerTab === 'resources' || rawDrawerTab === 'xml' ? rawDrawerTab : 'graph';
 
   const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
   const [refreshCounter, setRefreshCounter] = useState(0);
@@ -233,13 +237,13 @@ const PageFour = () => {
   }, []);
 
   const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void) => {
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
       const next = new URLSearchParams(searchParams);
       mutator(next);
       if (next.toString() === searchParams.toString()) {
         return;
       }
-      setSearchParams(next, { replace: true });
+      setSearchParams(next, { replace: !options?.push });
     },
     [searchParams, setSearchParams]
   );
@@ -556,6 +560,11 @@ const PageFour = () => {
     }
     return deadlocks.find((d) => d.id === selectedDeadlockId) ?? null;
   }, [deadlocks, selectedDeadlockId]);
+
+  const currentDeadlockIndex = useMemo(
+    () => (selectedDeadlockId ? deadlocks.findIndex((d) => d.id === selectedDeadlockId) : -1),
+    [deadlocks, selectedDeadlockId]
+  );
 
   const directDeadlockKey = selectedDeadlockId && !listDeadlock ? selectedDeadlockId : '';
   const [directDeadlockState, setDirectDeadlockState] = useState<{
@@ -1056,7 +1065,7 @@ const PageFour = () => {
             onSortChange={handleSortChange}
             onPageChange={handlePageChange}
             onPageSizeChange={handlePageSizeChange}
-            onSelectDeadlock={(item) => updateParams((p) => p.set('deadlockId', item.id))}
+            onSelectDeadlock={(item) => updateParams((p) => p.set('deadlockId', item.id), { push: true })}
             getSnapshotsAroundUrl={getSnapshotsAroundUrl}
             getQueryMetricsUrl={getQueryMetricsUrl}
             selectedDatabases={selectedDatabases}
@@ -1081,12 +1090,38 @@ const PageFour = () => {
         <Drawer
           title="Deadlock Report & Analysis"
           size="lg"
-          onClose={() => updateParams((p) => p.delete('deadlockId'))}
+          onClose={() =>
+            updateParams((p) => {
+              p.delete('deadlockId');
+              p.delete('tab');
+            })
+          }
         >
           <div className={styles.drawerContent}>
             {selectedDeadlock ? (
               <DeadlockDrawer
                 deadlock={selectedDeadlock}
+                activeTab={drawerTab}
+                onTabChange={(tab) => updateParams((p) => setOptionalParam(p, 'tab', tab === 'graph' ? null : tab))}
+                navSlot={
+                  <DrawerNavControls
+                    currentIndex={currentDeadlockIndex}
+                    total={deadlocks.length}
+                    itemLabel="deadlock"
+                    onPrev={() => {
+                      const prev = deadlocks[currentDeadlockIndex - 1];
+                      if (prev) {
+                        updateParams((p) => p.set('deadlockId', prev.id), { push: true });
+                      }
+                    }}
+                    onNext={() => {
+                      const next = deadlocks[currentDeadlockIndex + 1];
+                      if (next) {
+                        updateParams((p) => p.set('deadlockId', next.id), { push: true });
+                      }
+                    }}
+                  />
+                }
                 getSnapshotsAroundUrl={getSnapshotsAroundUrl}
                 getPlanAnalysisUrl={(db, queryHash) =>
                   `${prefixRoute(ROUTES.PlanAnalysis)}${buildPreservedNavSearch(searchParams, {

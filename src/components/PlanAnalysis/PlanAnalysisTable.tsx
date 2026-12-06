@@ -201,6 +201,33 @@ function escapeCSV(val: string | number): string {
   return s;
 }
 
+export function sortPlanAnalysisItems(
+  plans: PlanAnalysisItem[],
+  sortField: PlanSortField,
+  sortDir: SortDirection
+): PlanAnalysisItem[] {
+  const copy = [...plans];
+  const dir = sortDir === 'asc' ? 1 : -1;
+  copy.sort((a, b) => {
+    switch (sortField) {
+      case 'related_lock_count':
+        return (a.related_lock_count - b.related_lock_count) * dir || b.occurrences - a.occurrences;
+      case 'occurrences':
+        return (a.occurrences - b.occurrences) * dir;
+      case 'issue_count':
+        return (a.issue_count - b.issue_count) * dir;
+      case 'max_impact':
+        return (a.max_impact - b.max_impact) * dir;
+      case 'database':
+        return a.database.localeCompare(b.database) * dir;
+      case 'last_snap_time':
+      default:
+        return (new Date(a.last_snap_time).getTime() - new Date(b.last_snap_time).getTime()) * dir;
+    }
+  });
+  return copy;
+}
+
 export const PlanAnalysisTable: React.FC<{
   plans: PlanAnalysisItem[];
   sortField: PlanSortField;
@@ -233,28 +260,10 @@ export const PlanAnalysisTable: React.FC<{
   const [pageSize, setPageSize] = useState(25);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const sortedPlans = useMemo(() => {
-    const copy = [...plans];
-    const dir = sortDir === 'asc' ? 1 : -1;
-    copy.sort((a, b) => {
-      switch (sortField) {
-        case 'related_lock_count':
-          return (a.related_lock_count - b.related_lock_count) * dir || b.occurrences - a.occurrences;
-        case 'occurrences':
-          return (a.occurrences - b.occurrences) * dir;
-        case 'issue_count':
-          return (a.issue_count - b.issue_count) * dir;
-        case 'max_impact':
-          return (a.max_impact - b.max_impact) * dir;
-        case 'database':
-          return a.database.localeCompare(b.database) * dir;
-        case 'last_snap_time':
-        default:
-          return (new Date(a.last_snap_time).getTime() - new Date(b.last_snap_time).getTime()) * dir;
-      }
-    });
-    return copy;
-  }, [plans, sortField, sortDir]);
+  const sortedPlans = useMemo(
+    () => sortPlanAnalysisItems(plans, sortField, sortDir),
+    [plans, sortField, sortDir]
+  );
 
   const totalPages = Math.max(1, Math.ceil(sortedPlans.length / pageSize));
   const safePage = Math.min(page, totalPages);

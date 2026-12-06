@@ -27,8 +27,9 @@ import {
   QueryMetricsSortField,
   SortDirection,
 } from '../components/QueryMetrics/types';
-import { QueryMetricsTable } from '../components/QueryMetrics/QueryMetricsTable';
-import { QueryMetricDrawer } from '../components/QueryMetrics/QueryMetricDrawer';
+import { QueryMetricsTable, sortQueryMetricItems } from '../components/QueryMetrics/QueryMetricsTable';
+import { QueryMetricDrawer, QueryMetricDrawerTab } from '../components/QueryMetrics/QueryMetricDrawer';
+import { DrawerNavControls } from '../components/DrawerNavControls';
 import { NavLinkButton } from '../components/NavLinkButton';
 import {
   applyTimeRangeToSearchParams,
@@ -177,6 +178,14 @@ const PageThree = () => {
   const sortDir: SortDirection = searchParams.get('dir') === 'asc' ? 'asc' : 'desc';
   const selectedQueryHash = searchParams.get('queryHash') || '';
   const selectedQueryDb = searchParams.get('queryDb') || '';
+  const rawDrawerTab = searchParams.get('tab');
+  const drawerTab: QueryMetricDrawerTab =
+    rawDrawerTab === 'plans' ||
+    rawDrawerTab === 'waits' ||
+    rawDrawerTab === 'samples' ||
+    rawDrawerTab === 'deadlocks'
+      ? rawDrawerTab
+      : 'details';
 
   const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
   const [refreshCounter, setRefreshCounter] = useState(0);
@@ -216,13 +225,13 @@ const PageThree = () => {
   }, []);
 
   const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void) => {
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
       const next = new URLSearchParams(searchParams);
       mutator(next);
       if (next.toString() === searchParams.toString()) {
         return;
       }
-      setSearchParams(next, { replace: true });
+      setSearchParams(next, { replace: !options?.push });
     },
     [searchParams, setSearchParams]
   );
@@ -364,6 +373,26 @@ const PageThree = () => {
       return true;
     });
   }, [metrics, onlyWithIssues, selectedIssues, minExecs, searchQuery]);
+
+  const sortedFilteredMetrics = useMemo(
+    () => sortQueryMetricItems(filteredMetrics, sortField, sortDir),
+    [filteredMetrics, sortField, sortDir]
+  );
+
+  const currentMetricIndex = useMemo(() => {
+    if (!selectedQueryHash) {
+      return -1;
+    }
+    if (selectedQueryDb) {
+      const exactIdx = sortedFilteredMetrics.findIndex(
+        (m) => m.query_hash === selectedQueryHash && m.database === selectedQueryDb
+      );
+      if (exactIdx >= 0) {
+        return exactIdx;
+      }
+    }
+    return sortedFilteredMetrics.findIndex((m) => m.query_hash === selectedQueryHash);
+  }, [sortedFilteredMetrics, selectedQueryHash, selectedQueryDb]);
 
   const kpis = useMemo(() => {
     let totalExecs = 0;
@@ -745,10 +774,13 @@ const PageThree = () => {
             sortDir={sortDir}
             onSortChange={handleSortChange}
             onSelectMetric={(item) =>
-              updateParams((p) => {
-                p.set('queryHash', item.query_hash);
-                setOptionalParam(p, 'queryDb', item.database || null);
-              })
+              updateParams(
+                (p) => {
+                  p.set('queryHash', item.query_hash);
+                  setOptionalParam(p, 'queryDb', item.database || null);
+                },
+                { push: true }
+              )
             }
             getPlanAnalysisUrl={getPlanAnalysisUrl}
             getSnapshotsUrl={getSnapshotsUrl}
@@ -768,6 +800,7 @@ const PageThree = () => {
             updateParams((p) => {
               p.delete('queryHash');
               p.delete('queryDb');
+              p.delete('tab');
             })
           }
         >
@@ -779,6 +812,39 @@ const PageThree = () => {
               metricLoading={metricSummaryLoading}
               server={selectedServer}
               timeRange={timeRange}
+              activeTab={drawerTab}
+              onTabChange={(tab) => updateParams((p) => setOptionalParam(p, 'tab', tab === 'details' ? null : tab))}
+              navSlot={
+                <DrawerNavControls
+                  currentIndex={currentMetricIndex}
+                  total={sortedFilteredMetrics.length}
+                  itemLabel="query"
+                  onPrev={() => {
+                    const prev = sortedFilteredMetrics[currentMetricIndex - 1];
+                    if (prev) {
+                      updateParams(
+                        (p) => {
+                          p.set('queryHash', prev.query_hash);
+                          setOptionalParam(p, 'queryDb', prev.database || null);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                  onNext={() => {
+                    const next = sortedFilteredMetrics[currentMetricIndex + 1];
+                    if (next) {
+                      updateParams(
+                        (p) => {
+                          p.set('queryHash', next.query_hash);
+                          setOptionalParam(p, 'queryDb', next.database || null);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                />
+              }
               getPlanAnalysisUrl={getPlanAnalysisUrl}
               getSnapshotsUrl={getSnapshotsUrl}
               getSnapshotSampleUrl={getSnapshotSampleUrl}

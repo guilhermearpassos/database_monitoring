@@ -18,10 +18,16 @@ import {
 import { GrafanaTheme2, TimeRange } from '@grafana/data';
 import { css } from '@emotion/css';
 import { Activity, BarChart3, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
-import { QueryDetailsComponent } from '../components/QueryDetails/Details';
+import { DetailsTabId, QueryDetailsComponent } from '../components/QueryDetails/Details';
+import { DrawerNavControls } from '../components/DrawerNavControls';
 import { NavLinkButton } from '../components/NavLinkButton';
 import { PlanAnalysisItem, PlanAnalysisResponse } from '../components/PlanAnalysis/types';
-import { PlanAnalysisTable, PlanSortField, SortDirection } from '../components/PlanAnalysis/PlanAnalysisTable';
+import {
+  PlanAnalysisTable,
+  PlanSortField,
+  SortDirection,
+  sortPlanAnalysisItems,
+} from '../components/PlanAnalysis/PlanAnalysisTable';
 import {
   applyTimeRangeToSearchParams,
   buildPreservedNavSearch,
@@ -167,6 +173,9 @@ const PageTwo = () => {
   const sortDir: SortDirection = searchParams.get('dir') === 'asc' ? 'asc' : 'desc';
   const drawerSnapId = searchParams.get('snapId') || '';
   const drawerSampleId = searchParams.get('sampleId') || '';
+  const rawDrawerTab = searchParams.get('tab');
+  const drawerInitialTab: DetailsTabId =
+    rawDrawerTab === 'overview' || rawDrawerTab === 'blocking' || rawDrawerTab === 'history' ? rawDrawerTab : 'plan';
 
   const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
   const [refreshCounter, setRefreshCounter] = useState(0);
@@ -208,13 +217,13 @@ const PageTwo = () => {
   }, []);
 
   const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void) => {
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
       const next = new URLSearchParams(searchParams);
       mutator(next);
       if (next.toString() === searchParams.toString()) {
         return;
       }
-      setSearchParams(next, { replace: true });
+      setSearchParams(next, { replace: !options?.push });
     },
     [searchParams, setSearchParams]
   );
@@ -361,6 +370,18 @@ const PageTwo = () => {
       return true;
     });
   }, [plans, onlyWithLocks, searchQuery]);
+
+  const sortedFilteredPlans = useMemo(
+    () => sortPlanAnalysisItems(filteredPlans, sortField, sortDir),
+    [filteredPlans, sortField, sortDir]
+  );
+
+  const currentPlanIndex = useMemo(() => {
+    if (!drawerSnapId || !drawerSampleId) {
+      return -1;
+    }
+    return sortedFilteredPlans.findIndex((p) => p.snap_id === drawerSnapId && p.sample_id === drawerSampleId);
+  }, [sortedFilteredPlans, drawerSnapId, drawerSampleId]);
 
   // KPI summary over currently filtered plans
   const kpis = useMemo(() => {
@@ -616,10 +637,13 @@ const PageTwo = () => {
             sortDir={sortDir}
             onSortChange={handleSortChange}
             onSelectPlan={(item) =>
-              updateParams((p) => {
-                p.set('snapId', item.snap_id);
-                p.set('sampleId', item.sample_id);
-              })
+              updateParams(
+                (p) => {
+                  p.set('snapId', item.snap_id);
+                  p.set('sampleId', item.sample_id);
+                },
+                { push: true }
+              )
             }
             getSnapshotUrl={(snapId, sampleId) =>
               `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {
@@ -651,6 +675,7 @@ const PageTwo = () => {
             updateParams((p) => {
               p.delete('snapId');
               p.delete('sampleId');
+              p.delete('tab');
             })
           }
         >
@@ -660,12 +685,47 @@ const PageTwo = () => {
               sampleID={drawerSampleId}
               timeRange={timeRange}
               server={selectedServer}
-              initialTab="plan"
+              initialTab={drawerInitialTab}
+              onTabChange={(tab) => updateParams((p) => setOptionalParam(p, 'tab', tab === 'plan' ? null : tab))}
+              navSlot={
+                <DrawerNavControls
+                  currentIndex={currentPlanIndex}
+                  total={sortedFilteredPlans.length}
+                  itemLabel="plan"
+                  onPrev={() => {
+                    const prev = sortedFilteredPlans[currentPlanIndex - 1];
+                    if (prev) {
+                      updateParams(
+                        (p) => {
+                          p.set('snapId', prev.snap_id);
+                          p.set('sampleId', prev.sample_id);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                  onNext={() => {
+                    const next = sortedFilteredPlans[currentPlanIndex + 1];
+                    if (next) {
+                      updateParams(
+                        (p) => {
+                          p.set('snapId', next.snap_id);
+                          p.set('sampleId', next.sample_id);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                />
+              }
               onSelectSample={(snapId, sampleId) =>
-                updateParams((p) => {
-                  p.set('snapId', snapId);
-                  p.set('sampleId', sampleId);
-                })
+                updateParams(
+                  (p) => {
+                    p.set('snapId', snapId);
+                    p.set('sampleId', sampleId);
+                  },
+                  { push: true }
+                )
               }
               getSnapshotUrl={(snapId, sampleId) =>
                 `${prefixRoute(ROUTES.Snapshots)}${buildPreservedNavSearch(searchParams, {

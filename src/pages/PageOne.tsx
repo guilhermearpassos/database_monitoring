@@ -31,8 +31,9 @@ import { css } from '@emotion/css';
 import { BarChart3, FileSearch, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
 import { MyGraph } from './graph';
 import { DetailsTabId, QueryDetailsComponent } from '../components/QueryDetails/Details';
+import { DrawerNavControls } from '../components/DrawerNavControls';
 import { NavLinkButton } from '../components/NavLinkButton';
-import { SnapshotSummaryItem } from '../components/Snapshots/types';
+import { SnapshotSampleItem, SnapshotSummaryItem } from '../components/Snapshots/types';
 import {
   SnapshotSampleFilters,
   SnapshotSampleTab,
@@ -220,6 +221,7 @@ const PageOne = () => {
     databases: string[];
     statuses: string[];
   }>({ server: '', databases: [], statuses: [] });
+  const [visibleSamples, setVisibleSamples] = useState<SnapshotSampleItem[]>([]);
 
   const [timeRange, setTimeRange] = useState<TimeRange>(() => parseTimeRangeFromSearchParams(searchParams));
   const [autoRefreshMs, setAutoRefreshMs] = useState<number>(0);
@@ -256,13 +258,13 @@ const PageOne = () => {
   }, []);
 
   const updateParams = useCallback(
-    (mutator: (next: URLSearchParams) => void) => {
+    (mutator: (next: URLSearchParams) => void, options?: { push?: boolean }) => {
       const next = new URLSearchParams(searchParams);
       mutator(next);
       if (next.toString() === searchParams.toString()) {
         return;
       }
-      setSearchParams(next, { replace: true });
+      setSearchParams(next, { replace: !options?.push });
     },
     [searchParams, setSearchParams]
   );
@@ -436,6 +438,24 @@ const PageOne = () => {
       text: sampleQuery,
     }),
     [selectedDatabases, sampleStatus, onlyLockingSamples, sampleQuery]
+  );
+
+  const handleVisibleSamplesChange = useCallback((samples: SnapshotSampleItem[]) => {
+    setVisibleSamples((prev) => {
+      if (prev.length === samples.length && prev.every((s, i) => s.sample_id === samples[i].sample_id && s.snap_id === samples[i].snap_id)) {
+        return prev;
+      }
+      return samples;
+    });
+  }, []);
+
+  const activeSampleList = useMemo(
+    () => (expandedSnapId ? visibleSamples.filter((s) => s.snap_id === expandedSnapId) : []),
+    [visibleSamples, expandedSnapId]
+  );
+  const currentSampleIndex = useMemo(
+    () => (drawerSampleId ? activeSampleList.findIndex((s) => s.sample_id === drawerSampleId) : -1),
+    [activeSampleList, drawerSampleId]
   );
 
   const handleClearSampleFilters = useCallback(() => {
@@ -748,10 +768,13 @@ const PageOne = () => {
                   })
                 }
                 onSelectSample={(snapId, sampleId) =>
-                  updateParams((p) => {
-                    p.set('snapId', snapId);
-                    p.set('sampleId', sampleId);
-                  })
+                  updateParams(
+                    (p) => {
+                      p.set('snapId', snapId);
+                      p.set('sampleId', sampleId);
+                    },
+                    { push: true }
+                  )
                 }
                 timeRange={timeRange}
                 sampleFilters={sampleFilters}
@@ -766,6 +789,7 @@ const PageOne = () => {
                   updateParams((p) => setOptionalParam(p, 'wait', waitFilter === w ? null : w))
                 }
                 onToggleDatabase={(db) => updateParams((p) => toggleCSVParam(p, 'db', db))}
+                onVisibleSamplesChange={handleVisibleSamplesChange}
                 getQueryMetricsUrl={(queryHash, database) =>
                   `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {
                     queryHash,
@@ -797,11 +821,48 @@ const PageOne = () => {
               timeRange={timeRange}
               server={selectedServer}
               initialTab={drawerInitialTab}
+              onTabChange={(tab) =>
+                updateParams((p) => setOptionalParam(p, 'tab', tab === 'overview' ? null : tab))
+              }
+              navSlot={
+                <DrawerNavControls
+                  currentIndex={currentSampleIndex}
+                  total={activeSampleList.length}
+                  itemLabel="sample"
+                  onPrev={() => {
+                    const prev = activeSampleList[currentSampleIndex - 1];
+                    if (prev) {
+                      updateParams(
+                        (p) => {
+                          p.set('snapId', prev.snap_id);
+                          p.set('sampleId', prev.sample_id);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                  onNext={() => {
+                    const next = activeSampleList[currentSampleIndex + 1];
+                    if (next) {
+                      updateParams(
+                        (p) => {
+                          p.set('snapId', next.snap_id);
+                          p.set('sampleId', next.sample_id);
+                        },
+                        { push: true }
+                      );
+                    }
+                  }}
+                />
+              }
               onSelectSample={(snapId, sampleId) =>
-                updateParams((p) => {
-                  p.set('snapId', snapId);
-                  p.set('sampleId', sampleId);
-                })
+                updateParams(
+                  (p) => {
+                    p.set('snapId', snapId);
+                    p.set('sampleId', sampleId);
+                  },
+                  { push: true }
+                )
               }
               getQueryMetricsUrl={(queryHash, database) =>
                 `${prefixRoute(ROUTES.QueryMetrics)}${buildPreservedNavSearch(searchParams, {

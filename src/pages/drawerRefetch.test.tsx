@@ -1130,4 +1130,85 @@ describe('Table auto-refetch regression on drawer close', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     dlView.unmount();
   });
+
+  test('Drawer Prev/Next controls, keyboard shortcuts, tab URL sync, and QueryDetails context strip work seamlessly', async () => {
+    // 1. Query Metrics drawer: Prev/Next buttons + ']' / '[' shortcuts step through sorted rows and tab syncs to URL
+    const { useLocation } = jest.requireActual('react-router-dom');
+    const LocationSpy = () => {
+      const loc = useLocation();
+      return <div data-testid="location-search">{loc.search}</div>;
+    };
+
+    const metricsView = render(
+      <MemoryRouter initialEntries={['/query_metrics?server=sql-prod']}>
+        <Routes>
+          <Route
+            path="/query_metrics"
+            element={
+              <>
+                <LocationSpy />
+                <PageThree />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText('SELECT TOP 100 * FROM dbo.Orders ORDER BY CreatedAt DESC')).toBeInTheDocument()
+    );
+
+    // Open first query
+    fireEvent.click(screen.getByText('SELECT TOP 100 * FROM dbo.Orders ORDER BY CreatedAt DESC').closest('tr')!);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('1 / 2')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Previous query' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Next query' })).not.toBeDisabled();
+
+    // Switch tab -> updates ?tab=plans in URL
+    fireEvent.click(within(dialog).getByRole('tab', { name: /Plans & Diff/i }));
+    expect(screen.getByTestId('location-search').textContent).toContain('tab=plans');
+
+    // Step Next via ']' keyboard shortcut -> moves to 2 / 2 without re-fetching queryMetrics list
+    fireEvent.keyDown(window, { key: ']' });
+    await waitFor(() => expect(within(dialog).getByText('2 / 2')).toBeInTheDocument());
+    expect(screen.getByTestId('location-search').textContent).toContain('queryHash=0xmetric2');
+    expect(countFetches('/resources/queryMetrics?')).toBe(1);
+
+    // Step Back via '[' keyboard shortcut -> returns to 1 / 2
+    fireEvent.keyDown(window, { key: '[' });
+    await waitFor(() => expect(within(dialog).getByText('1 / 2')).toBeInTheDocument());
+    expect(screen.getByTestId('location-search').textContent).toContain('queryHash=0xmetric1');
+    metricsView.unmount();
+
+    // 2. Plan Analysis drawer: context strip stays visible on Execution Plan tab & tab switches sync to URL
+    const planView = render(
+      <MemoryRouter initialEntries={['/plan_analysis?server=sql-prod&snapId=snap-1&sampleId=sample-1']}>
+        <Routes>
+          <Route
+            path="/plan_analysis"
+            element={
+              <>
+                <LocationSpy />
+                <PageTwo />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const planDialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(within(planDialog).getByRole('button', { name: 'Copy Query Hash' })).toBeInTheDocument());
+    expect(planDialog.textContent).toContain('DB: OrdersDB');
+    expect(planDialog.textContent).toContain('SID: 52');
+
+    // Switch to Overview tab -> syncs ?tab=overview and exposes copy buttons on identifiers
+    fireEvent.click(within(planDialog).getByRole('tab', { name: 'Overview' }));
+    expect(screen.getByTestId('location-search').textContent).toContain('tab=overview');
+    expect(within(planDialog).getByRole('button', { name: 'Copy Snapshot ID' })).toBeInTheDocument();
+    expect(within(planDialog).getByRole('button', { name: 'Copy Sample ID' })).toBeInTheDocument();
+    planView.unmount();
+  });
 });

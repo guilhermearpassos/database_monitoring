@@ -21,7 +21,7 @@ import { SqlQueryCard } from '../SqlQueryCard';
 import { NavLinkButton } from '../NavLinkButton';
 import { extractErrorMessage, resolveTimeRange } from '../../utils/urlState';
 
-type ProfileTab = 'plans' | 'waits' | 'samples' | 'deadlocks' | 'details';
+export type QueryMetricDrawerTab = 'plans' | 'waits' | 'samples' | 'deadlocks' | 'details';
 
 const getStyles = (theme: GrafanaTheme2) => ({
   headerActions: css`
@@ -121,6 +121,9 @@ export const QueryMetricDrawer: React.FC<{
   metricLoading?: boolean;
   server: string;
   timeRange: TimeRange;
+  activeTab?: QueryMetricDrawerTab;
+  onTabChange?: (tab: QueryMetricDrawerTab) => void;
+  navSlot?: React.ReactNode;
   getPlanAnalysisUrl: (item: QueryMetricItem) => string;
   getSnapshotsUrl: (item: QueryMetricItem) => string;
   getSnapshotSampleUrl?: (snapId: string, sampleId: string, tab?: 'overview' | 'blocking') => string;
@@ -132,13 +135,21 @@ export const QueryMetricDrawer: React.FC<{
   metricLoading = false,
   server,
   timeRange,
+  activeTab: controlledTab,
+  onTabChange,
+  navSlot,
   getPlanAnalysisUrl,
   getSnapshotsUrl,
   getSnapshotSampleUrl,
   getDeadlocksUrl,
 }) => {
   const styles = useStyles2(getStyles);
-  const [activeTab, setActiveTab] = useState<ProfileTab>('details');
+  const [localTab, setLocalTab] = useState<QueryMetricDrawerTab>('details');
+  const activeTab = controlledTab ?? localTab;
+  const setActiveTab = (tab: QueryMetricDrawerTab) => {
+    setLocalTab(tab);
+    onTabChange?.(tab);
+  };
   const [highlightedShapeKey, setHighlightedShapeKey] = useState<string | null>(null);
   const [samplePlanFilter, setSamplePlanFilter] = useState<string>('');
   const [copiedHash, setCopiedHash] = useState(false);
@@ -362,6 +373,7 @@ export const QueryMetricDrawer: React.FC<{
     <div>
       <div className={styles.headerActions}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {navSlot}
           <NavLinkButton size="sm" variant="secondary" fill="outline" to={getPlanAnalysisUrl(navMetric)}>
             <FileSearch size={13} />
             <span style={{ marginLeft: 6 }}>View in Plan Analysis</span>

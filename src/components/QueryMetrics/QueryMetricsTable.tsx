@@ -244,6 +244,49 @@ const AGG_MODE_OPTIONS: Array<{ label: string; value: QueryMetricsAggregationMod
   { label: 'Avg / Exec', value: 'avg' },
 ];
 
+export function sortQueryMetricItems(
+  metrics: QueryMetricItem[],
+  sortField: QueryMetricsSortField,
+  sortDir: SortDirection
+): QueryMetricItem[] {
+  const copy = [...metrics];
+  const dir = sortDir === 'asc' ? 1 : -1;
+  copy.sort((a, b) => {
+    switch (sortField) {
+      case 'avg_elapsed_ms':
+        return (a.avg_elapsed_ms - b.avg_elapsed_ms) * dir;
+      case 'total_worker_ms':
+        return (a.total_worker_ms - b.total_worker_ms) * dir;
+      case 'avg_worker_ms':
+        return (a.avg_worker_ms - b.avg_worker_ms) * dir;
+      case 'execution_count':
+        return (a.execution_count - b.execution_count) * dir;
+      case 'total_logical_reads':
+        return (a.total_logical_reads - b.total_logical_reads) * dir;
+      case 'avg_logical_reads':
+        return (a.avg_logical_reads - b.avg_logical_reads) * dir;
+      case 'total_physical_reads':
+        return (a.total_physical_reads - b.total_physical_reads) * dir;
+      case 'total_spills':
+        return (a.total_spills - b.total_spills) * dir;
+      case 'avg_spills':
+        return ((a.avg_spills ?? 0) - (b.avg_spills ?? 0)) * dir;
+      case 'total_grant_kb':
+        return ((a.total_grant_kb ?? 0) - (b.total_grant_kb ?? 0)) * dir;
+      case 'avg_grant_kb':
+        return (a.avg_grant_kb - b.avg_grant_kb) * dir;
+      case 'avg_rows':
+        return (a.avg_rows - b.avg_rows) * dir;
+      case 'last_execution_time':
+        return (new Date(a.last_execution_time).getTime() - new Date(b.last_execution_time).getTime()) * dir;
+      case 'total_elapsed_ms':
+      default:
+        return (a.total_elapsed_ms - b.total_elapsed_ms) * dir;
+    }
+  });
+  return copy;
+}
+
 export const QueryMetricsTable: React.FC<{
   metrics: QueryMetricItem[];
   aggMode: QueryMetricsAggregationMode;
@@ -284,44 +327,10 @@ export const QueryMetricsTable: React.FC<{
   const spillsSortField: QueryMetricsSortField = isAvg ? 'avg_spills' : 'total_spills';
   const grantSortField: QueryMetricsSortField = isAvg ? 'avg_grant_kb' : 'total_grant_kb';
 
-  const sorted = useMemo(() => {
-    const copy = [...metrics];
-    const dir = sortDir === 'asc' ? 1 : -1;
-    copy.sort((a, b) => {
-      switch (sortField) {
-        case 'avg_elapsed_ms':
-          return (a.avg_elapsed_ms - b.avg_elapsed_ms) * dir;
-        case 'total_worker_ms':
-          return (a.total_worker_ms - b.total_worker_ms) * dir;
-        case 'avg_worker_ms':
-          return (a.avg_worker_ms - b.avg_worker_ms) * dir;
-        case 'execution_count':
-          return (a.execution_count - b.execution_count) * dir;
-        case 'total_logical_reads':
-          return (a.total_logical_reads - b.total_logical_reads) * dir;
-        case 'avg_logical_reads':
-          return (a.avg_logical_reads - b.avg_logical_reads) * dir;
-        case 'total_physical_reads':
-          return (a.total_physical_reads - b.total_physical_reads) * dir;
-        case 'total_spills':
-          return (a.total_spills - b.total_spills) * dir;
-        case 'avg_spills':
-          return ((a.avg_spills ?? 0) - (b.avg_spills ?? 0)) * dir;
-        case 'total_grant_kb':
-          return ((a.total_grant_kb ?? 0) - (b.total_grant_kb ?? 0)) * dir;
-        case 'avg_grant_kb':
-          return (a.avg_grant_kb - b.avg_grant_kb) * dir;
-        case 'avg_rows':
-          return (a.avg_rows - b.avg_rows) * dir;
-        case 'last_execution_time':
-          return (new Date(a.last_execution_time).getTime() - new Date(b.last_execution_time).getTime()) * dir;
-        case 'total_elapsed_ms':
-        default:
-          return (a.total_elapsed_ms - b.total_elapsed_ms) * dir;
-      }
-    });
-    return copy;
-  }, [metrics, sortField, sortDir]);
+  const sorted = useMemo(
+    () => sortQueryMetricItems(metrics, sortField, sortDir),
+    [metrics, sortField, sortDir]
+  );
 
   const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
   const safePage = Math.min(page, totalPages);

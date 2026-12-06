@@ -327,6 +327,7 @@ const ExpandedSnapshotPanel: React.FC<{
   onChangeTab: (tab: SnapshotSampleTab) => void;
   onClearSampleFilters?: () => void;
   onToggleDatabase?: (db: string) => void;
+  onVisibleSamplesChange?: (samples: SnapshotSampleItem[]) => void;
   getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
 }> = ({
   samples,
@@ -340,6 +341,7 @@ const ExpandedSnapshotPanel: React.FC<{
   onChangeTab,
   onClearSampleFilters,
   onToggleDatabase,
+  onVisibleSamplesChange,
   getQueryMetricsUrl,
 }) => {
   const styles = useStyles2(getStyles);
@@ -384,6 +386,10 @@ const ExpandedSnapshotPanel: React.FC<{
         return b.elapsed_ms - a.elapsed_ms;
       });
   }, [samples, sampleFilters]);
+
+  useEffect(() => {
+    onVisibleSamplesChange?.(filteredSamples);
+  }, [filteredSamples, onVisibleSamplesChange]);
 
   if (loading) {
     return (
@@ -573,6 +579,7 @@ export const SnapshotsTable: React.FC<{
   activeWaitFilter?: string;
   onToggleWaitFilter?: (wait: string) => void;
   onToggleDatabase?: (db: string) => void;
+  onVisibleSamplesChange?: (samples: SnapshotSampleItem[]) => void;
   getQueryMetricsUrl?: (queryHash: string, database?: string) => string;
 }> = ({
   summaries,
@@ -591,6 +598,7 @@ export const SnapshotsTable: React.FC<{
   activeWaitFilter,
   onToggleWaitFilter,
   onToggleDatabase,
+  onVisibleSamplesChange,
   getQueryMetricsUrl,
 }) => {
   const styles = useStyles2(getStyles);
@@ -862,6 +870,7 @@ export const SnapshotsTable: React.FC<{
                           onChangeTab={onSampleTabChange}
                           onClearSampleFilters={onClearSampleFilters}
                           onToggleDatabase={onToggleDatabase}
+                          onVisibleSamplesChange={onVisibleSamplesChange}
                           getQueryMetricsUrl={getQueryMetricsUrl}
                         />
                       </td>
