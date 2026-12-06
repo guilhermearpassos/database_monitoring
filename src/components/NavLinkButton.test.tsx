@@ -1,7 +1,7 @@
 import React from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { NavLinkButton } from './NavLinkButton';
+import { buildAppHref, NavLinkButton } from './NavLinkButton';
 
 const LocationProbe = () => {
   const loc = useLocation();
@@ -54,5 +54,17 @@ describe('NavLinkButton', () => {
     expect(screen.getByTestId('location')).toHaveTextContent(
       '/a/guilhermearpassos-sqlsights-app/query_metrics?server=localhost&queryHash=abc'
     );
+  });
+
+  test('buildAppHref prefixes grafanaBootData.settings.appSubUrl without double-prefixing', () => {
+    const g = globalThis as { grafanaBootData?: { settings?: { appSubUrl?: string } } };
+    const prev = g.grafanaBootData;
+    try {
+      g.grafanaBootData = { settings: { appSubUrl: '/grafana/' } };
+      expect(buildAppHref('/a/plugin/snapshots')).toBe('/grafana/a/plugin/snapshots');
+      expect(buildAppHref('/grafana/a/plugin/snapshots')).toBe('/grafana/a/plugin/snapshots');
+    } finally {
+      g.grafanaBootData = prev;
+    }
   });
 });
